@@ -1,0 +1,318 @@
+import * as store from './store.js'
+import { createUI } from './ui.js'
+import * as editor from './editor.js'
+import { parseBookmarks } from './bookmark.js'
+import { findSite } from './data.js'
+import { THEME_KEY } from './config.js'
+
+/* ---------------- 主题 ---------------- */
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme
+  try { localStorage.setItem(THEME_KEY, theme) } catch { /* 忽略 */ }
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#101216' : '#f7f8fa')
+}
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+}
+
+function initTheme() {
+  let saved = ''
+  try { saved = localStorage.getItem(THEME_KEY) || '' } catch { /* 忽略 */ }
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+  applyTheme(saved || (prefersDark ? 'dark' : 'light'))
+}
+
+/* ---------------- 行为 ---------------- */
+
+function handleLogin(email, password) {
+  return store.login(email, password)
+}
+
+function handleRegister(email, password) {
+  return store.register(email, password)
+}
+
+async function handleLogout() {
+  await store.logout()
+  editor.toast('已退出登录，数据仍保存在本机')
+}
+
+function openSite(id) {
+  const state = store.getState()
+  const found = findSite(state.profile, id)
+  if (!found) return
+  // 先打开，保证在用户手势的同步上下文里，不被拦截
+  window.open(found.site.url, '_blank', 'noopener')
+  store.recordVisit(id)
+}
+
+function editSite(id) {
+  const state = store.getState()
+  const found = findSite(state.profile, id)
+  if (!found) return
+  editor.siteForm({
+    site: found.site,
+    categories: state.profile.categories,
+    defaultCategoryId: found.category.id,
+    onSubmit(data) {
+      const result = store.updateSite(id, {
+        name: data.name,
+        url: data.url,
+        desc: data.desc,
+        py: data.py,
+        icon: data.icon,
+      })
+      if (result.error) return result
+      if (data.categoryId && data.categoryId !== found.category.id) {
+        store.moveSite(id, data.categoryId, null)
+      }
+      editor.toast('已保存')
+      return {}
+    },
+  })
+}
+
+function addSite(categoryId) {
+  const state = store.getState()
+  editor.siteForm({
+    categories: state.profile.categories,
+    defaultCategoryId: categoryId || state.profile.categories[0]?.id,
+    onSubmit(data) {
+      const result = store.addSite(data.categoryId, {
+        name: data.name,
+        url: data.url,
+        desc: data.desc,
+        py: data.py,
+        icon: data.icon,
+      })
+      if (result.error) return result
+      editor.toast('已添加')
+      return {}
+    },
+  })
+}
+
+async function deleteSite(id) {
+  const state = store.getState()
+  const found = findSite(state.profile, id)
+  if (!found) return
+  const ok = await editor.confirmDialog({
+    title: '删除站点',
+    message: `确定删除「${found.site.name}」吗？删除后会同步到所有已登录的设备。`,
+    danger: true,
+    okText: '删除',
+  })
+  if (!ok) return
+  const result = store.deleteSite(id)
+  if (result.error) editor.toast(result.error, true)
+  else editor.toast('已删除')
+}
+
+function toggleHot(id) {
+  const result = store.toggleHot(id)
+  if (result.error) { editor.toast(result.error, true); return }
+  editor.toast(result.hot ? '已加入常去' : '已移出常去')
+}
+
+function addCategory() {
+  editor.promptDialog({
+    title: '新建分类',
+    label: '分类名称',
+    placeholder: '例如 开发工具',
+    onSubmit(name) {
+      const result = store.addCategory(name)
+      if (result.error) return result
+      editor.toast('已创建分类')
+      return {}
+    },
+  })
+}
+
+function editCategory(id) {
+  const state = store.getState()
+  const cat = state.profile.categories.find((c) => c.id === id)
+  if (!cat) return
+  editor.promptDialog({
+    title: '重命名分类',
+    label: '分类名称',
+    value: cat.name,
+    onSubmit(name) {
+      const result = store.renameCategory(id, name)
+      if (result.error) return result
+      editor.toast('已重命名')
+      return {}
+    },
+  })
+}
+
+async function deleteCategory(id) {
+  const state = store.getState()
+  const cat = state.profile.categories.find((c) => c.id === id)
+  if (!cat) return
+  const ok = await editor.confirmDialog({
+    title: '删除分类',
+    message: `「${cat.name}」下的 ${cat.sites.length} 个站点会一并删除，且同步到所有设备。确定继续吗？`,
+    danger: true,
+    okText: '删除分类',
+  })
+  if (!ok) return
+  const result = store.deleteCategory(id)
+  if (result.error) editor.toast(result.error, true)
+  else editor.toast('已删除分类')
+}
+
+function handleImport(html) {
+  const parsed = parseBookmarks(html)
+  if (parsed.error) return parsed
+  const { added, skipped } = store.importSites(parsed.items)
+  if (!added) {
+    editor.toast(`没有新增站点（${skipped} 个已存在）`, true)
+    return {}
+  }
+  editor.toast(`导入 ${added} 个站点${skipped ? `，跳过 ${skipped} 个重复项` : ''}`)
+  return {}
+}
+
+async function openImport() {
+  editor.importDialog({ onImport: handleImport })
+}
+
+function openExport() {
+  editor.exportDialog({
+    json: store.exportJson(),
+    onCopy: () => editor.toast('已复制到剪贴板'),
+  })
+}
+
+async function resetAll() {
+  const ok = await editor.confirmDialog({
+    title: '恢复默认站点',
+    message: '当前所有分类和站点会被内置示例替换，且同步到云端。这一步不能撤销，建议先导出备份。',
+    danger: true,
+    okText: '恢复默认',
+  })
+  if (!ok) return
+  store.resetToDefault()
+  editor.toast('已恢复默认数据')
+}
+
+/* ---------------- 组装 ---------------- */
+
+const handlers = {
+  onOpenSite: openSite,
+  onEditSite: editSite,
+  onDeleteSite: deleteSite,
+  onToggleHot: toggleHot,
+  onAddSite: addSite,
+  onAddCategory: addCategory,
+  onEditCategory: editCategory,
+  onDeleteCategory: deleteCategory,
+  onSelectCategory: (id) => {
+    store.setActiveCategory(id)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  },
+  onReorderHot: (from, to) => store.reorderHot(from, to),
+  onToggleEdit: () => {
+    const next = !store.getState().editing
+    store.setEditing(next)
+    if (next) editor.toast('编辑模式：可添加、修改、删除站点，拖动常去区可排序')
+  },
+  onAccount: () => {
+    const state = store.getState()
+    editor.accountDialog({
+      user: state.user,
+      syncState: state.syncState,
+      authError: state.authError,
+      cloudReady: state.cloudReady,
+      onLogin: handleLogin,
+      onRegister: handleRegister,
+      onLogout: handleLogout,
+    })
+  },
+  onTheme: () => applyTheme(currentTheme() === 'dark' ? 'light' : 'dark'),
+  onRetrySync: () => { void store.refreshSync() },
+}
+
+initTheme()
+
+const ui = createUI(handlers)
+
+/* 编辑模式下的工具行 */
+const footer = document.querySelector('.footer')
+const syncStateEl = document.getElementById('sync-state')
+const tools = document.createElement('span')
+tools.className = 'footer-tools'
+footer.insertBefore(tools, syncStateEl)
+
+function renderTools(editing) {
+  tools.hidden = !editing
+  if (!editing) { tools.innerHTML = ''; return }
+  tools.innerHTML = `
+    <button class="footer-btn" data-tool="import">导入书签</button>
+    <button class="footer-btn" data-tool="export">导出备份</button>
+    <button class="footer-btn" data-tool="reset">恢复默认</button>`
+  tools.querySelectorAll('[data-tool]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.tool === 'import') void openImport()
+      if (btn.dataset.tool === 'export') openExport()
+      if (btn.dataset.tool === 'reset') void resetAll()
+    })
+  })
+}
+
+store.subscribe((state) => {
+  ui.render(state)
+  renderTools(state.editing)
+})
+
+/* ---------------- 快捷键 ---------------- */
+
+document.addEventListener('keydown', (event) => {
+  const target = event.target
+  const typing = target && (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  )
+
+  const isSlash = event.key === '/' && !typing
+  const isCmdK = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k'
+  if (isSlash || isCmdK) {
+    event.preventDefault()
+    ui.focusSearch()
+    return
+  }
+
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
+    event.preventDefault()
+    handlers.onToggleEdit()
+    return
+  }
+
+  if (typing) return
+
+  if (event.key === 'Escape') { ui.clearSearch(); return }
+
+  if (/^[1-9]$/.test(event.key)) {
+    const cats = store.getState().profile.categories
+    const target2 = cats[Number(event.key) - 1]
+    if (target2) store.setActiveCategory(target2.id)
+  }
+})
+
+/* ---------------- 启动 ---------------- */
+
+ui.render(store.getState())
+renderTools(false)
+
+store.boot().then(() => {
+  const state = store.getState()
+  if (state.conflictNotice) {
+    editor.toast('云端有较新的数据，已用本机版本覆盖')
+    store.clearConflictNotice()
+  }
+})

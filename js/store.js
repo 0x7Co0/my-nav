@@ -1,0 +1,445 @@
+/**
+ * 状态与同步
+ *
+ * 核心策略「离线优先」：
+ *   1. 启动先渲染本地快照，0 延迟首屏
+ *   2. 后台比对云端版本，有更新则无感替换
+ *   3. 本地修改先落盘、再推云端（600ms 合并），失败可重试
+ */
+import { CACHE_KEY, CACHE_VERSION_KEY, RECENT_KEY } from './config.js'
+import {
+  DEFAULT_PROFILE,
+  normalizeProfile,
+  normalizeSite,
+  uid,
+  countSites,
+  getDomain,
+} from './data.js'
+import * as cloud from './cloud.js'
+
+const state = {
+  profile: normalizeProfile(DEFAULT_PROFILE),
+  cloudVersion: 0,
+  dirty: false,
+  user: null,
+  authError: '',
+  authBusy: false,
+  cloudReady: false,
+  syncState: 'local', // local | syncing | synced | pending | error
+  syncError: '',
+  editing: false,
+  activeCategory: 'all',
+  query: '',
+  recent: [],
+  conflictNotice: false,
+}
+
+const listeners = new Set()
+export const getState = () => state
+
+/** 云端是否已配置（供界面决定是否展示登录入口） */
+export const isCloudReady = () => cloud.isConfigured()
+
+export function subscribe(fn) {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
+function emit() {
+  for (const fn of listeners) fn(state)
+}
+
+/* ---------------- 本地持久化 ---------------- */
+
+function readLocal() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY)
+    const ver = Number(localStorage.getItem(CACHE_VERSION_KEY)) || 0
+    return { profile: raw ? normalizeProfile(JSON.parse(raw)) : null, cloudVersion: ver }
+  } catch {
+    return { profile: null, cloudVersion: 0 }
+  }
+}
+
+function persistLocal() {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(state.profile))
+    localStorage.setItem(CACHE_VERSION_KEY, String(state.cloudVersion))
+  } catch (err) {
+    // 快照过大（图标 base64 太多）时降级：不阻断编辑，只提示
+    state.syncError = '本机存储已满，快照未更新'
+  }
+}
+
+function readRecent() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string').slice(0, 12) : []
+  } catch {
+    return []
+  }
+}
+
+function rememberVisit(siteId) {
+  const next = [siteId, ...state.recent.filter((id) => id !== siteId)].slice(0, 12)
+  state.recent = next
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/* ---------------- 同步 ---------------- */
+
+let syncTimer = 0
+
+function scheduleSync() {
+  clearTimeout(syncTimer)
+  state.syncState = 'pending'
+  emit()
+  syncTimer = setTimeout(() => { void pushUp(false) }, 600)
+}
+
+async function pushUp(force) {
+  if (!state.user) { state.syncState = 'local'; emit(); return }
+  state.syncState = 'syncing'
+  emit()
+
+  const base = force ? null : state.cloudVersion
+  let { data, error } = await cloud.saveRemote(state.profile, base)
+
+  if (!error && data && data.conflict) {
+    // 另一台设备先写入了：以本机为准覆盖，并记录提示
+    const retry = await cloud.saveRemote(state.profile, null)
+    data = retry.data
+    error = retry.error
+    if (!error) state.conflictNotice = true
+  }
+
+  if (error) {
+    state.syncState = 'error'
+    state.syncError = error
+    emit()
+    return
+  }
+
+  state.cloudVersion = Number(data && data.version) || state.cloudVersion
+  state.dirty = false
+  state.syncState = 'synced'
+  state.syncError = ''
+  persistLocal()
+  emit()
+}
+
+async function syncDown(force) {
+  state.syncState = 'syncing'
+  emit()
+
+  const { data, error } = await cloud.loadRemote()
+  if (error) {
+    state.syncState = 'error'
+    state.syncError = error
+    emit()
+    return
+  }
+
+  // 云端还没有这份数据：把本机的推上去（首次登录即迁移）
+  if (!data) { await pushUp(true); return }
+
+  // 本机有未推送的修改，优先上行
+  if (state.dirty && !force) { await pushUp(false); return }
+
+  state.profile = normalizeProfile(data.payload)
+  state.cloudVersion = data.version
+  state.dirty = false
+  state.syncState = 'synced'
+  state.syncError = ''
+  persistLocal()
+  emit()
+}
+
+/* ---------------- 启动 ---------------- */
+
+export async function boot() {
+  const local = readLocal()
+  if (local.profile) state.profile = local.profile
+  state.cloudVersion = local.cloudVersion
+  state.recent = readRecent()
+  emit()
+
+  // 没填 Supabase 配置：纯本地模式，不发任何网络请求
+  state.cloudReady = cloud.isConfigured()
+  if (!state.cloudReady) {
+    state.syncState = 'local'
+    emit()
+    return state
+  }
+
+  const { session } = await cloud.readSession()
+  if (session) {
+    state.user = session.user || null
+    state.syncState = 'syncing'
+    emit()
+    await syncDown(false)
+  } else {
+    state.syncState = 'local'
+    emit()
+  }
+  return state
+}
+
+/* ---------------- 认证 ---------------- */
+
+export async function login(email, password) {
+  state.authError = ''
+  state.authBusy = true
+  emit()
+
+  const result = await cloud.signIn(email, password)
+  state.authBusy = false
+
+  if (result.error) {
+    state.authError = result.error
+    emit()
+    return { error: result.error }
+  }
+
+  state.user = result.session ? result.session.user : null
+  state.authError = ''
+  emit()
+  await syncDown(false)
+  return {}
+}
+
+export async function register(email, password) {
+  state.authError = ''
+  state.authBusy = true
+  emit()
+
+  const result = await cloud.signUp(email, password)
+  state.authBusy = false
+
+  if (result.error) {
+    state.authError = result.error
+    emit()
+    return { error: result.error }
+  }
+
+  // 项目开了「邮箱确认」时，注册成功但拿不到 session
+  if (result.needsConfirm) {
+    emit()
+    return { needsConfirm: true }
+  }
+
+  state.user = result.session ? result.session.user : null
+  state.authError = ''
+  emit()
+  await syncDown(false)
+  return {}
+}
+
+export async function logout() {
+  const { error } = await cloud.signOut()
+  if (error) { state.authError = error; emit(); return }
+  state.user = null
+  state.syncState = 'local'
+  state.conflictNotice = false
+  emit()
+}
+
+export async function refreshSync() {
+  if (!state.user) return
+  await syncDown(true)
+}
+
+/* ---------------- 视图状态 ---------------- */
+
+export function setQuery(q) { state.query = q; emit() }
+export function setEditing(v) { state.editing = v; emit() }
+export function setActiveCategory(id) { state.activeCategory = id; emit() }
+export function clearConflictNotice() { state.conflictNotice = false; emit() }
+export function recordVisit(siteId) { rememberVisit(siteId); emit() }
+
+/* ---------------- 数据修改 ---------------- */
+
+function commit() {
+  state.dirty = true
+  persistLocal()
+  if (state.user) scheduleSync()
+  else state.syncState = 'local'
+  emit()
+}
+
+function findCategory(id) {
+  return state.profile.categories.find((c) => c.id === id) || null
+}
+
+export function addSite(categoryId, input) {
+  const category = findCategory(categoryId)
+  if (!category) return { error: '分类不存在' }
+  const site = normalizeSite({ ...input, id: uid() })
+  if (!site) return { error: '网址格式不正确' }
+  category.sites.unshift(site)
+  commit()
+  return { site }
+}
+
+export function updateSite(siteId, patch) {
+  for (const category of state.profile.categories) {
+    const idx = category.sites.findIndex((s) => s.id === siteId)
+    if (idx === -1) continue
+    const merged = normalizeSite({ ...category.sites[idx], ...patch, id: siteId })
+    if (!merged) return { error: '网址格式不正确' }
+    category.sites[idx] = merged
+    commit()
+    return { site: merged }
+  }
+  return { error: '站点不存在' }
+}
+
+export function deleteSite(siteId) {
+  let removed = false
+  for (const category of state.profile.categories) {
+    const before = category.sites.length
+    category.sites = category.sites.filter((s) => s.id !== siteId)
+    if (category.sites.length !== before) removed = true
+  }
+  if (!removed) return { error: '站点不存在' }
+  state.profile.hot = state.profile.hot.filter((id) => id !== siteId)
+  commit()
+  return {}
+}
+
+export function toggleHot(siteId) {
+  const exists = state.profile.hot.includes(siteId)
+  if (exists) {
+    state.profile.hot = state.profile.hot.filter((id) => id !== siteId)
+  } else {
+    state.profile.hot = [...state.profile.hot, siteId].slice(-24)
+  }
+  commit()
+  return { hot: !exists }
+}
+
+/** 把 fromId 移到 toId 之前（常去区排序） */
+export function reorderHot(fromId, toId) {
+  const hot = [...state.profile.hot]
+  const from = hot.indexOf(fromId)
+  const to = hot.indexOf(toId)
+  if (from === -1 || to === -1 || from === to) return
+  hot.splice(from, 1)
+  hot.splice(to, 0, fromId)
+  state.profile.hot = hot
+  commit()
+}
+
+/** 跨分类移动站点 */
+export function moveSite(siteId, targetCategoryId, beforeSiteId) {
+  let moved = null
+  for (const category of state.profile.categories) {
+    const idx = category.sites.findIndex((s) => s.id === siteId)
+    if (idx === -1) continue
+    moved = category.sites.splice(idx, 1)[0]
+    break
+  }
+  if (!moved) return { error: '站点不存在' }
+  const target = findCategory(targetCategoryId)
+  if (!target) return { error: '目标分类不存在' }
+  const at = beforeSiteId ? target.sites.findIndex((s) => s.id === beforeSiteId) : -1
+  if (at === -1) target.sites.push(moved)
+  else target.sites.splice(at, 0, moved)
+  commit()
+  return {}
+}
+
+export function addCategory(name) {
+  const clean = String(name || '').trim()
+  if (!clean) return { error: '分类名不能为空' }
+  if (state.profile.categories.some((c) => c.name === clean)) return { error: '分类已存在' }
+  const category = { id: uid('c'), name: clean, sites: [] }
+  state.profile.categories.push(category)
+  commit()
+  return { category }
+}
+
+export function renameCategory(id, name) {
+  const category = findCategory(id)
+  const clean = String(name || '').trim()
+  if (!category) return { error: '分类不存在' }
+  if (!clean) return { error: '分类名不能为空' }
+  category.name = clean
+  commit()
+  return {}
+}
+
+export function deleteCategory(id) {
+  const category = findCategory(id)
+  if (!category) return { error: '分类不存在' }
+  const ids = new Set(category.sites.map((s) => s.id))
+  state.profile.hot = state.profile.hot.filter((hotId) => !ids.has(hotId))
+  state.profile.categories = state.profile.categories.filter((c) => c.id !== id)
+  if (state.activeCategory === id) state.activeCategory = 'all'
+  commit()
+  return {}
+}
+
+/**
+ * 批量导入。items: [{ name, url, desc, icon, categoryName }]
+ * 已存在的相同网址会被跳过，避免重复导入。
+ */
+export function importSites(items) {
+  const existing = new Set(
+    state.profile.categories.flatMap((c) => c.sites.map((s) => s.url.replace(/\/$/, ''))),
+  )
+  let added = 0
+  let skipped = 0
+
+  for (const item of items) {
+    const site = normalizeSite(item)
+    if (!site) { skipped += 1; continue }
+    const key = site.url.replace(/\/$/, '')
+    if (existing.has(key)) { skipped += 1; continue }
+
+    const catName = String(item.categoryName || '').trim() || '未分类'
+    let category = state.profile.categories.find((c) => c.name === catName)
+    if (!category) {
+      category = { id: uid('c'), name: catName, sites: [] }
+      state.profile.categories.push(category)
+    }
+    category.sites.push(site)
+    existing.add(key)
+    added += 1
+  }
+
+  if (added > 0) commit()
+  return { added, skipped }
+}
+
+export function resetToDefault() {
+  state.profile = normalizeProfile(DEFAULT_PROFILE)
+  state.profile.categories = state.profile.categories.map((c) => ({
+    ...c,
+    sites: c.sites.map((s) => ({ ...s, id: uid() })),
+  }))
+  state.profile.hot = []
+  state.dirty = true
+  persistLocal()
+  if (state.user) scheduleSync()
+  emit()
+}
+
+export function exportJson() {
+  return JSON.stringify(state.profile, null, 2)
+}
+
+/** 供 UI 快速拿统计 */
+export function stats() {
+  return {
+    total: countSites(state.profile),
+    categories: state.profile.categories.length,
+    hot: state.profile.hot.length,
+  }
+}
+
+export { getDomain }

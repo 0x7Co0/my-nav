@@ -1,0 +1,3 @@
+# Cloudflare Pages 上传时排除的文件
+.wbapp_*.genie
+.workbuddy/

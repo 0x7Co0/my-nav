@@ -1,0 +1,18 @@
+# 平台内部文件，不需要进仓库
+.wbapp_*.genie
+.workbuddy/
+
+# 系统 / 编辑器杂项
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# 依赖与临时产物（这个项目没有构建步骤，一般不会出现）
+node_modules/
+dist/
+*.log
+
+# Cloudflare 部署时的本地缓存
+.wrangler/

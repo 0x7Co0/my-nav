@@ -1,0 +1,187 @@
+/**
+ * 数据访问层 · Supabase 适配器
+ *
+ * 设计意图：把「后端是谁」这件事全部关在这个文件里。
+ * 上层（store.js / ui.js / editor.js）只认这里导出的函数，
+ * 将来换后端只需要替换本文件实现，业务代码一行不用动。
+ *
+ * 依赖：index.html 通过 CDN 引入的 supabase-js（全局 window.supabase）
+ */
+
+import { SUPABASE_URL, SUPABASE_ANON_KEY, isCloudConfigured } from './config.js'
+
+let client = null
+let initError = ''
+
+/** 配置是否完整。没配时整个应用降级为纯本地模式。 */
+export function isConfigured() {
+  return isCloudConfigured
+}
+
+function getClient() {
+  if (client) return client
+  if (!isCloudConfigured) {
+    initError = '尚未填写 Supabase 地址与密钥，当前为纯本地模式'
+    return null
+  }
+  const lib = window.supabase
+  if (!lib || typeof lib.createClient !== 'function') {
+    initError = 'Supabase 组件未加载，请检查网络后刷新'
+    return null
+  }
+  try {
+    client = lib.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    })
+  } catch (err) {
+    initError = (err && err.message) || 'Supabase 初始化失败'
+    return null
+  }
+  return client
+}
+
+/* ---------------- 错误信息中文化 ---------------- */
+
+const ERROR_RULES = [
+  [/invalid login credentials/i, '邮箱或密码不正确'],
+  [/email not confirmed/i, '邮箱还没验证。请点邮件里的确认链接，或在 Supabase 后台关闭邮箱确认'],
+  [/user already registered/i, '这个邮箱已经注册过了，请直接登录'],
+  [/password should be at least (\d+)/i, '密码太短，至少需要 $1 位'],
+  [/unable to validate email|invalid email/i, '邮箱格式不正确'],
+  [/rate limit|too many requests|email rate limit exceeded/i, '请求太频繁了，稍等一会儿再试'],
+  [/failed to fetch|networkerror|network error/i, '网络连接失败，请检查网络后重试'],
+  [/relation .* does not exist/i, '数据表还没创建，请先在 Supabase 执行建表 SQL'],
+  [/permission denied|row-level security/i, '没有权限执行这个操作，请重新登录'],
+  [/jwt expired|invalid jwt/i, '登录状态已过期，请重新登录'],
+  [/supabaseurl is required/i, '请先在 config.js 里填写 SUPABASE_URL'],
+]
+
+function friendly(message, fallback) {
+  if (!message) return fallback
+  for (const [re, text] of ERROR_RULES) {
+    if (re.test(message)) return message.replace(re, text)
+  }
+  return message
+}
+
+/** 把 Supabase 的 user 归一化成应用内部使用的形状 */
+function toAppSession(session) {
+  if (!session || !session.user) return null
+  const u = session.user
+  const meta = u.user_metadata || {}
+  const email = u.email || ''
+  return {
+    user: {
+      id: u.id,
+      email,
+      name: meta.full_name || meta.name || (email ? email.split('@')[0] : '已登录'),
+      avatarUrl: meta.avatar_url || '',
+    },
+  }
+}
+
+/* ---------------- 认证 ---------------- */
+
+export async function readSession() {
+  const c = getClient()
+  if (!c) return { session: null, error: initError }
+  try {
+    const { data, error } = await c.auth.getSession()
+    if (error) return { session: null, error: friendly(error.message, '读取登录状态失败') }
+    return { session: toAppSession(data && data.session), error: '' }
+  } catch (err) {
+    return { session: null, error: friendly(err && err.message, '读取登录状态失败') }
+  }
+}
+
+export async function signIn(email, password) {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    const { data, error } = await c.auth.signInWithPassword({ email, password })
+    if (error) return { error: friendly(error.message, '登录失败') }
+    return { session: toAppSession(data && data.session) }
+  } catch (err) {
+    return { error: friendly(err && err.message, '登录失败') }
+  }
+}
+
+/**
+ * 注册。
+ * 若项目开启了「邮箱确认」，Supabase 不会直接返回 session，
+ * 这里返回 needsConfirm，让界面提示用户去点邮件里的链接。
+ */
+export async function signUp(email, password) {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    const { data, error } = await c.auth.signUp({ email, password })
+    if (error) return { error: friendly(error.message, '注册失败') }
+    if (!data || !data.session) return { needsConfirm: true, email }
+    return { session: toAppSession(data.session) }
+  } catch (err) {
+    return { error: friendly(err && err.message, '注册失败') }
+  }
+}
+
+export async function signOut() {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    const { error } = await c.auth.signOut()
+    return { error: error ? friendly(error.message, '退出失败') : '' }
+  } catch (err) {
+    return { error: friendly(err && err.message, '退出失败') }
+  }
+}
+
+/* ---------------- 数据 ---------------- */
+
+export async function loadRemote() {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    // 不写 .eq('owner_id', ...)：RLS 已经保证只返回当前用户那一行
+    const { data, error } = await c
+      .from('nav_profiles')
+      .select('payload, version, updated_at')
+      .maybeSingle()
+
+    if (error) return { error: friendly(error.message, '读取云端数据失败'), code: error.code }
+    if (!data) return { data: null }
+
+    return {
+      data: {
+        payload: data.payload,
+        version: Number(data.version) || 0,
+        updatedAt: data.updated_at,
+      },
+    }
+  } catch (err) {
+    return { error: friendly(err && err.message, '读取云端数据失败') }
+  }
+}
+
+/**
+ * 保存整份文档。baseVersion 是乐观锁：
+ * 传 null 表示强制覆盖（冲突后用户确认以本机数据为准）。
+ */
+export async function saveRemote(payload, baseVersion) {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    const { data, error } = await c.rpc('save_nav_profile', {
+      p_payload: payload,
+      p_base_version: baseVersion == null ? null : baseVersion,
+    })
+    if (error) return { error: friendly(error.message, '保存失败'), code: error.code }
+    const result = Array.isArray(data) ? data[0] : data
+    return { data: result || null }
+  } catch (err) {
+    return { error: friendly(err && err.message, '保存失败') }
+  }
+}

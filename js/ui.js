@@ -1,0 +1,388 @@
+/**
+ * 渲染层
+ * 数据量很小，整棵结构直接重建；搜索走独立的 applyFilter，避免输入时丢焦点。
+ */
+import { iconSource, siteColor, flattenSites } from './data.js'
+
+const $ = (sel, root = document) => root.querySelector(sel)
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function iconHtml(site) {
+  const src = iconSource(site)
+  const letter = (site.name || '?').trim().charAt(0) || '?'
+  return `<span class="site-icon" style="--ic:${siteColor(site)}">${
+    src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''
+  }<span class="fallback">${esc(letter)}</span></span>`
+}
+
+function searchTextOf(site, categoryName) {
+  return [site.name, site.url, site.desc, site.py, categoryName].join(' ').toLowerCase()
+}
+
+const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>'
+const ICON_TRASH = '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>'
+const ICON_STAR = '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 10l6.1-.9z"/></svg>'
+const ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>'
+
+export function createUI(handlers) {
+  const el = {
+    hotGrid: $('#hot-grid'),
+    hotMeta: $('#hot-meta'),
+    hotSection: $('.hot-section'),
+    tabs: $('#tabs'),
+    categories: $('#categories'),
+    empty: $('#empty-state'),
+    search: $('#search-input'),
+    searchClear: $('#search-clear'),
+    accountName: $('#account-name'),
+    accountAvatar: $('#account-avatar'),
+    sync: $('#sync-state'),
+    editBtn: $('#btn-edit'),
+    themeBtn: $('#btn-theme'),
+    accountBtn: $('#btn-account'),
+  }
+
+  let query = ''
+  let dragId = null
+  let snapshot = null
+  let recentSection = null
+
+  /* ---------- 事件：搜索 ---------- */
+  el.search.addEventListener('input', () => {
+    query = el.search.value.trim()
+    el.searchClear.hidden = !query
+    applyFilter()
+  })
+
+  el.search.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      clearSearch()
+    } else if (event.key === 'Enter') {
+      const first = el.categories.querySelector('.site-card:not([hidden])')
+      const hotFirst = el.hotGrid.querySelector('.hot-item:not([hidden])')
+      const target = query ? (hotFirst || first) : null
+      if (target) {
+        event.preventDefault()
+        handlers.onOpenSite(target.dataset.id)
+      }
+    }
+  })
+
+  el.searchClear.addEventListener('click', clearSearch)
+
+  function clearSearch() {
+    el.search.value = ''
+    query = ''
+    el.searchClear.hidden = true
+    applyFilter()
+    el.search.focus()
+  }
+
+  /* ---------- 事件：图标加载失败降级 ---------- */
+  const onImgError = (event) => {
+    const img = event.target
+    if (img && img.tagName === 'IMG') img.classList.add('is-broken')
+  }
+  el.categories.addEventListener('error', onImgError, true)
+  el.hotGrid.addEventListener('error', onImgError, true)
+
+  /* ---------- 事件：常去区 ---------- */
+  el.hotGrid.addEventListener('click', (event) => {
+    const item = event.target.closest('.hot-item')
+    if (!item) return
+    event.preventDefault()
+    if (dragId) return
+    handlers.onOpenSite(item.dataset.id)
+  })
+
+  el.hotGrid.addEventListener('dragstart', (event) => {
+    const item = event.target.closest('.hot-item')
+    if (!item || !snapshot || !snapshot.editing) { event.preventDefault(); return }
+    dragId = item.dataset.id
+    item.classList.add('dragging')
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', dragId)
+  })
+
+  el.hotGrid.addEventListener('dragend', () => {
+    dragId = null
+    el.hotGrid.querySelectorAll('.dragging, .drop-hint').forEach((n) => {
+      n.classList.remove('dragging', 'drop-hint')
+    })
+  })
+
+  el.hotGrid.addEventListener('dragover', (event) => {
+    if (!dragId) return
+    const item = event.target.closest('.hot-item')
+    if (!item || item.dataset.id === dragId) return
+    event.preventDefault()
+    el.hotGrid.querySelectorAll('.drop-hint').forEach((n) => n.classList.remove('drop-hint'))
+    item.classList.add('drop-hint')
+  })
+
+  el.hotGrid.addEventListener('drop', (event) => {
+    const item = event.target.closest('.hot-item')
+    if (!item || !dragId || item.dataset.id === dragId) return
+    event.preventDefault()
+    handlers.onReorderHot(dragId, item.dataset.id)
+  })
+
+  /* ---------- 事件：分类区 ---------- */
+  el.categories.addEventListener('click', (event) => {
+    const actionBtn = event.target.closest('.mini-btn')
+    if (actionBtn) {
+      event.preventDefault()
+      event.stopPropagation()
+      const id = actionBtn.dataset.site || actionBtn.dataset.cat
+      const act = actionBtn.dataset.act
+      if (act === 'edit' && actionBtn.dataset.site) handlers.onEditSite(id)
+      if (act === 'delete' && actionBtn.dataset.site) handlers.onDeleteSite(id)
+      if (act === 'star' && actionBtn.dataset.site) handlers.onToggleHot(id)
+      if (act === 'rename-cat') handlers.onEditCategory(id)
+      if (act === 'delete-cat') handlers.onDeleteCategory(id)
+      return
+    }
+
+    const addCatBtn = event.target.closest('.add-cat-tile')
+    if (addCatBtn) {
+      event.preventDefault()
+      handlers.onAddCategory()
+      return
+    }
+
+    const addBtn = event.target.closest('.add-card')
+    if (addBtn) {
+      event.preventDefault()
+      handlers.onAddSite(addBtn.dataset.cat)
+      return
+    }
+
+    const card = event.target.closest('.site-card')
+    if (card) {
+      event.preventDefault()
+      handlers.onOpenSite(card.dataset.id)
+    }
+  })
+
+  /* ---------- 事件：分类 tab ---------- */
+  el.tabs.addEventListener('click', (event) => {
+    const tab = event.target.closest('.tab')
+    if (!tab) return
+    if (tab.dataset.cat === '__add') { handlers.onAddCategory(); return }
+    handlers.onSelectCategory(tab.dataset.cat)
+  })
+
+  el.editBtn.addEventListener('click', () => handlers.onToggleEdit())
+  el.themeBtn.addEventListener('click', () => handlers.onTheme())
+  el.accountBtn.addEventListener('click', () => handlers.onAccount())
+
+  /* ---------- 渲染 ---------- */
+  function renderHot(state) {
+    const { profile } = state
+    const index = new Map(flattenSites(profile).map((s) => [s.id, s]))
+    const items = profile.hot.map((id) => index.get(id)).filter(Boolean)
+
+    el.hotMeta.textContent = items.length
+      ? `${items.length} 个${state.editing ? ' · 拖动可排序' : ''}`
+      : '点击编辑按钮，把常用站点加到这里'
+
+    el.hotGrid.innerHTML = items.map((site) => `
+      <a class="hot-item" href="${esc(site.url)}" data-id="${esc(site.id)}"
+         data-search="${esc(searchTextOf(site, ''))}"
+         ${state.editing ? 'draggable="true"' : ''} title="${esc(site.name)}">
+        <span class="hot-tile">${iconHtml(site)}</span>
+        <span class="hot-name">${esc(site.name)}</span>
+      </a>`).join('')
+  }
+
+  function renderRecent(state) {
+    if (!recentSection) {
+      recentSection = document.createElement('section')
+      recentSection.className = 'section recent-section'
+      recentSection.hidden = true
+      el.hotSection.after(recentSection)
+    }
+    const index = new Map(flattenSites(state.profile).map((s) => [s.id, s]))
+    const items = state.recent.map((id) => index.get(id)).filter(Boolean).slice(0, 8)
+    recentSection.hidden = items.length === 0
+    recentSection.dataset.empty = items.length ? '0' : '1'
+    if (!items.length) { recentSection.innerHTML = ''; return }
+    recentSection.innerHTML = `
+      <div class="section-head"><h2>最近访问</h2><span class="section-meta">自动记录，仅存本机</span></div>
+      <div class="recent-row">${items.map((site) => `
+        <a class="recent-chip" href="${esc(site.url)}" data-id="${esc(site.id)}">
+          ${iconHtml(site)}<span>${esc(site.name)}</span>
+        </a>`).join('')}
+      </div>`
+
+    recentSection.querySelectorAll('.recent-chip').forEach((chip) => {
+      chip.addEventListener('click', (event) => {
+        event.preventDefault()
+        handlers.onOpenSite(chip.dataset.id)
+      })
+    })
+  }
+
+  function renderTabs(state) {
+    const total = state.profile.categories.reduce((sum, c) => sum + c.sites.length, 0)
+    const tabs = [
+      `<button class="tab ${state.activeCategory === 'all' ? 'is-active' : ''}" data-cat="all">
+        全部<span class="tab-count">${total}</span></button>`,
+      ...state.profile.categories.map((cat) => `
+        <button class="tab ${state.activeCategory === cat.id ? 'is-active' : ''}" data-cat="${esc(cat.id)}">
+          ${esc(cat.name)}<span class="tab-count">${cat.sites.length}</span></button>`),
+    ]
+    if (state.editing) tabs.push('<button class="tab tab-add" data-cat="__add">+ 分类</button>')
+    el.tabs.innerHTML = tabs.join('')
+  }
+
+  function renderCategories(state) {
+    const { editing, activeCategory } = state
+
+    const blocks = state.profile.categories.map((cat) => {
+      const actions = editing
+        ? `<span class="cat-actions">
+             <button class="mini-btn" data-act="rename-cat" data-cat="${esc(cat.id)}" title="重命名分类">${ICON_EDIT}</button>
+             <button class="mini-btn danger" data-act="delete-cat" data-cat="${esc(cat.id)}" title="删除分类">${ICON_TRASH}</button>
+           </span>`
+        : ''
+
+      const cards = cat.sites.map((site) => {
+        const isHot = state.profile.hot.includes(site.id)
+        return `
+        <div class="site-card" data-id="${esc(site.id)}" data-cat="${esc(cat.id)}"
+             data-search="${esc(searchTextOf(site, cat.name))}" role="link" tabindex="0">
+          ${iconHtml(site)}
+          <span class="site-text">
+            <span class="site-name">${esc(site.name)}</span>
+            <span class="site-desc">${esc(site.desc || (site.url ? new URL(site.url).hostname : ''))}</span>
+          </span>
+          <span class="card-actions">
+            <button class="mini-btn ${isHot ? 'is-on' : ''}" data-act="star" data-site="${esc(site.id)}" title="${isHot ? '取消常去' : '加入常去'}">${ICON_STAR}</button>
+            <button class="mini-btn" data-act="edit" data-site="${esc(site.id)}" title="编辑">${ICON_EDIT}</button>
+            <button class="mini-btn danger" data-act="delete" data-site="${esc(site.id)}" title="删除">${ICON_TRASH}</button>
+          </span>
+        </div>`
+      }).join('')
+
+      const addCard = editing
+        ? `<button class="add-card" data-cat="${esc(cat.id)}">${ICON_PLUS} 添加站点</button>`
+        : ''
+
+      return `
+        <section class="cat-block" data-cat="${esc(cat.id)}" ${activeCategory === 'all' || activeCategory === cat.id ? '' : 'hidden'}>
+          <h3 class="cat-title">${esc(cat.name)}${actions}</h3>
+          <div class="cat-grid">${cards}${addCard}</div>
+        </section>`
+    }).join('')
+
+    const emptyState = `
+      <div class="empty-state">
+        <p class="empty-title">还没有任何分类</p>
+        <p class="empty-hint">点击右上角编辑按钮，或点下方「新建分类」开始</p>
+      </div>`
+
+    const addCategoryBlock = editing
+      ? `<section class="add-cat-row">
+           <button class="add-cat-tile" data-act="add-cat">${ICON_PLUS} 新建分类</button>
+         </section>`
+      : ''
+
+    el.categories.innerHTML = (blocks || emptyState) + addCategoryBlock
+
+    el.categories.querySelectorAll('.site-card').forEach((card) => {
+      card.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          handlers.onOpenSite(card.dataset.id)
+        }
+      })
+    })
+  }
+
+  function renderChrome(state) {
+    document.body.classList.toggle('editing', state.editing)
+    el.editBtn.classList.toggle('is-active', state.editing)
+
+    const user = state.user
+    el.accountName.textContent = user ? (user.name || '已登录') : '未登录'
+    const initial = user && user.name ? user.name.trim().charAt(0) : '?'
+    el.accountAvatar.innerHTML = user && user.avatarUrl
+      ? `<img src="${esc(user.avatarUrl)}" alt="" referrerpolicy="no-referrer">`
+      : esc(initial)
+
+    const map = {
+      local: state.cloudReady
+        ? '未登录 · 数据只存在这台设备'
+        : '未配置云端 · 数据只存在这台设备',
+      syncing: '同步中…',
+      synced: '已同步到云端',
+      pending: '等待同步…',
+      error: '同步失败，点击重试',
+    }
+    el.sync.textContent = map[state.syncState] || ''
+    el.sync.style.cursor = state.syncState === 'error' ? 'pointer' : 'default'
+    el.sync.onclick = state.syncState === 'error' ? () => handlers.onRetrySync() : null
+  }
+
+  function applyFilter() {
+    const q = query.toLowerCase()
+    let visible = 0
+    el.categories.querySelectorAll('.cat-block').forEach((block) => {
+      const cards = block.querySelectorAll('.site-card')
+      let shown = 0
+      cards.forEach((card) => {
+        const hit = !q || (card.dataset.search || '').includes(q)
+        card.hidden = !hit
+        if (hit) shown += 1
+      })
+      const addBtn = block.querySelector('.add-card')
+      if (addBtn) addBtn.hidden = Boolean(q)
+      const catAllowed = snapshot
+        ? snapshot.activeCategory === 'all' || snapshot.activeCategory === block.dataset.cat
+        : true
+      block.hidden = !(catAllowed && (shown > 0 || (snapshot && snapshot.editing)))
+      visible += shown
+    })
+
+    el.hotGrid.querySelectorAll('.hot-item').forEach((item) => {
+      const hit = !q || (item.dataset.search || '').includes(q)
+      item.hidden = !hit
+    })
+
+    const addCatRow = el.categories.querySelector('.add-cat-row')
+    if (addCatRow) addCatRow.hidden = Boolean(q)
+
+    el.hotSection.hidden = Boolean(q) && !el.hotGrid.querySelector('.hot-item:not([hidden])')
+    if (recentSection) recentSection.hidden = Boolean(q) || recentSection.dataset.empty === '1'
+
+    el.empty.hidden = !q || visible > 0
+  }
+
+  function render(state) {
+    snapshot = state
+    renderHot(state)
+    renderRecent(state)
+    renderTabs(state)
+    renderCategories(state)
+    renderChrome(state)
+    applyFilter()
+  }
+
+  return {
+    render,
+    applyFilter,
+    clearSearch,
+    focusSearch: () => { el.search.focus(); el.search.select() },
+    getQuery: () => query,
+    getEl: () => el,
+  }
+}
