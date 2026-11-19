@@ -24,6 +24,13 @@ function getClient() {
     initError = '尚未填写 Supabase 地址与密钥，当前为纯本地模式'
     return null
   }
+  // 防呆：secret key 会绕过 RLS，Supabase SDK 禁止在浏览器使用，
+  // 这里提前拦下来给出中文提示，避免只看到一句英文报错
+  if (SUPABASE_ANON_KEY.startsWith('sb_secret_')) {
+    initError = '配置错了：config.js 里填的是 secret key（sb_secret_ 开头）。'
+      + '请换成 publishable key —— Supabase 控制台 → Project Settings → API Keys → Publishable key'
+    return null
+  }
   const lib = window.supabase
   if (!lib || typeof lib.createClient !== 'function') {
     initError = 'Supabase 组件未加载，请检查网络后刷新'
