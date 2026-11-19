@@ -10,8 +10,8 @@
  * service_role 会绕过 RLS，绝不能出现在前端代码里。
  * ============================================================ */
 
-export const SUPABASE_URL = ''
-export const SUPABASE_ANON_KEY = ''
+export const SUPABASE_URL = 'https://jzvtboebqsncdvssmykj.supabase.co'
+export const SUPABASE_ANON_KEY = 'sb_secret_wj9i_MQeubXG1-or4GQGuw_uDC2xO-h'
 
 /** 两项都填了才算配置完成；没填时应用降级为「纯本地模式」，不会报错崩溃 */
 export const isCloudConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY)
