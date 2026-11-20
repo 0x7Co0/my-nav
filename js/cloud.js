@@ -126,7 +126,17 @@ export async function signUp(email, password) {
   const c = getClient()
   if (!c) return { error: initError }
   try {
-    const { data, error } = await c.auth.signUp({ email, password })
+    const { data, error } = await c.auth.signUp({
+      email,
+      password,
+      options: {
+        // 显式指定回跳地址，邮件里的确认链接验证完会跳回当前站点，
+        // 不再依赖后台那个默认的 localhost:3000。
+        // 注意：这个域名必须出现在 Supabase 的 Redirect URLs 白名单里，
+        // 否则会被忽略并退回 Site URL。
+        emailRedirectTo: `${window.location.origin}/`,
+      },
+    })
     if (error) return { error: friendly(error.message, '注册失败') }
     if (!data || !data.session) return { needsConfirm: true, email }
     return { session: toAppSession(data.session) }
