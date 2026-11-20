@@ -187,6 +187,50 @@ function openExport() {
   })
 }
 
+function openBookmarklet() {
+  editor.bookmarkletDialog({ origin: location.origin })
+}
+
+/**
+ * 处理「一键添加」入口：
+ *   ?add=<url>&title=<t>  来自书签小工具，预填地址和标题
+ *   ?action=add           来自 PWA 快捷方式，打开空白表单
+ */
+function handleQuickAdd() {
+  const params = new URLSearchParams(location.search)
+  const url = params.get('add')
+  const action = params.get('action')
+  if (!url && action !== 'add') return
+
+  const title = params.get('title') || ''
+  // 先清掉 query，避免刷新时重复弹窗
+  history.replaceState(null, '', location.pathname + location.hash)
+
+  const categories = store.getState().profile.categories
+  if (!categories.length) {
+    editor.toast('请先新建一个分类', true)
+    return
+  }
+
+  editor.siteForm({
+    site: url ? { name: title.slice(0, 60), url } : undefined,
+    categories,
+    defaultCategoryId: categories[0].id,
+    onSubmit(data) {
+      const result = store.addSite(data.categoryId, {
+        name: data.name,
+        url: data.url,
+        desc: data.desc,
+        py: data.py,
+        icon: data.icon,
+      })
+      if (result.error) return result
+      editor.toast('已添加')
+      return {}
+    },
+  })
+}
+
 async function resetAll() {
   const ok = await editor.confirmDialog({
     title: '恢复默认站点',
@@ -251,11 +295,13 @@ function renderTools(editing) {
   tools.hidden = !editing
   if (!editing) { tools.innerHTML = ''; return }
   tools.innerHTML = `
+    <button class="footer-btn" data-tool="quickadd">快速添加</button>
     <button class="footer-btn" data-tool="import">导入书签</button>
     <button class="footer-btn" data-tool="export">导出备份</button>
     <button class="footer-btn" data-tool="reset">恢复默认</button>`
   tools.querySelectorAll('[data-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (btn.dataset.tool === 'quickadd') openBookmarklet()
       if (btn.dataset.tool === 'import') void openImport()
       if (btn.dataset.tool === 'export') openExport()
       if (btn.dataset.tool === 'reset') void resetAll()
@@ -315,4 +361,14 @@ store.boot().then(() => {
     editor.toast('云端有较新的数据，已用本机版本覆盖')
     store.clearConflictNotice()
   }
+  handleQuickAdd()
 })
+
+/* 注册 Service Worker：让站点可安装、可离线打开 */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // 注册失败（如非 HTTPS）不影响正常使用
+    })
+  })
+}

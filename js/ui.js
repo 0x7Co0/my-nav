@@ -2,7 +2,12 @@
  * 渲染层
  * 数据量很小，整棵结构直接重建；搜索走独立的 applyFilter，避免输入时丢焦点。
  */
-import { iconSource, siteColor, flattenSites } from './data.js'
+import {
+  iconSource, siteColor, flattenSites,
+  SEARCH_ENGINES, DEFAULT_ENGINE_ID, getEngine,
+} from './data.js'
+import { resolveQuery, buildSearchUrl, scoreSite } from './search.js'
+import { ENGINE_KEY } from './config.js'
 
 const $ = (sel, root = document) => root.querySelector(sel)
 
@@ -22,10 +27,6 @@ function iconHtml(site) {
   }<span class="fallback">${esc(letter)}</span></span>`
 }
 
-function searchTextOf(site, categoryName) {
-  return [site.name, site.url, site.desc, site.py, categoryName].join(' ').toLowerCase()
-}
-
 const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>'
 const ICON_TRASH = '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>'
 const ICON_STAR = '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 10l6.1-.9z"/></svg>'
@@ -39,8 +40,17 @@ export function createUI(handlers) {
     tabs: $('#tabs'),
     categories: $('#categories'),
     empty: $('#empty-state'),
+    emptyKw: $('#empty-kw'),
+    emptyBadge: $('#empty-badge'),
+    emptyEngine: $('#empty-engine'),
+    emptySearchBtn: $('#empty-search-btn'),
+    emptyEngines: $('#empty-engines'),
     search: $('#search-input'),
     searchClear: $('#search-clear'),
+    engineBtn: $('#engine-btn'),
+    engineBadge: $('#engine-badge'),
+    engineLabel: $('#engine-label'),
+    engineMenu: $('#engine-menu'),
     accountName: $('#account-name'),
     accountAvatar: $('#account-avatar'),
     sync: $('#sync-state'),
@@ -50,38 +60,209 @@ export function createUI(handlers) {
   }
 
   let query = ''
+  let parsed = { engine: null, keyword: '', viaPrefix: false }
+  let engineId = readEngineId()
   let dragId = null
   let snapshot = null
   let recentSection = null
+  let siteIndex = null
 
-  /* ---------- 事件：搜索 ---------- */
+  /* ---------- 搜索引擎 ---------- */
+
+  function readEngineId() {
+    try {
+      const saved = localStorage.getItem(ENGINE_KEY)
+      if (saved && SEARCH_ENGINES.some((engine) => engine.id === saved)) return saved
+    } catch { /* 忽略 */ }
+    return DEFAULT_ENGINE_ID
+  }
+
+  const currentEngine = () => getEngine(engineId)
+
+  /** 前缀指定的引擎优先于用户默认选择 */
+  function activeEngine() {
+    return (parsed.viaPrefix && parsed.engine) ? parsed.engine : currentEngine()
+  }
+
+  function renderEngineButton() {
+    const engine = activeEngine()
+    el.engineBadge.textContent = engine.short
+    el.engineBadge.style.setProperty('--ec', engine.color)
+    el.engineLabel.textContent = engine.name
+  }
+
+  function renderEngineMenu() {
+    el.engineMenu.innerHTML = SEARCH_ENGINES.map((engine) => `
+      <button class="engine-item ${engine.id === engineId ? 'is-active' : ''}"
+              data-engine="${esc(engine.id)}" role="option"
+              aria-selected="${engine.id === engineId}" type="button">
+        <span class="engine-badge" style="--ec:${engine.color}">${esc(engine.short)}</span>
+        <span class="engine-item-name">${esc(engine.name)}</span>
+        <span class="engine-item-prefix">${esc(engine.prefixes[0])}</span>
+      </button>`).join('')
+  }
+
+  function openEngineMenu() {
+    renderEngineMenu()
+    el.engineMenu.hidden = false
+    el.engineBtn.setAttribute('aria-expanded', 'true')
+  }
+
+  function closeEngineMenu() {
+    el.engineMenu.hidden = true
+    el.engineBtn.setAttribute('aria-expanded', 'false')
+  }
+
+  function setEngine(id) {
+    if (!SEARCH_ENGINES.some((engine) => engine.id === id)) return
+    engineId = id
+    try { localStorage.setItem(ENGINE_KEY, id) } catch { /* 忽略 */ }
+    closeEngineMenu()
+    parsed = resolveQuery(query, currentEngine())
+    renderEngineButton()
+    applyFilter()
+    el.search.focus()
+  }
+
+  el.engineBtn.addEventListener('click', (event) => {
+    event.stopPropagation()
+    if (el.engineMenu.hidden) openEngineMenu()
+    else closeEngineMenu()
+  })
+
+  el.engineMenu.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-engine]')
+    if (!item) return
+    event.stopPropagation()
+    setEngine(item.dataset.engine)
+  })
+
+  document.addEventListener('click', (event) => {
+    if (el.engineMenu.hidden) return
+    if (event.target.closest('.engine-picker')) return
+    closeEngineMenu()
+  })
+
+  /* ---------- 搜索 ---------- */
+
+  function buildSiteIndex() {
+    const map = new Map()
+    if (!snapshot) return map
+    for (const site of flattenSites(snapshot.profile)) map.set(site.id, site)
+    return map
+  }
+
+  function goSearch(engine, keyword) {
+    const url = buildSearchUrl(engine, keyword)
+    if (url) window.open(url, '_blank', 'noopener')
+  }
+
+  /** 站内命中里分数最高的那个 */
+  function bestMatchId(keyword) {
+    if (!siteIndex) siteIndex = buildSiteIndex()
+    let bestId = ''
+    let bestScore = 0
+    el.categories.querySelectorAll('.site-card').forEach((card) => {
+      if (card.hidden) return
+      const site = siteIndex.get(card.dataset.id)
+      if (!site) return
+      const score = scoreSite(site, keyword)
+      if (score > bestScore) {
+        bestScore = score
+        bestId = card.dataset.id
+      }
+    })
+    return bestId
+  }
+
+  /**
+   * Enter 的统一出口：
+   *   有前缀（g vue）  → 直接用该引擎搜
+   *   站内有匹配        → 打开最高分的站点
+   *   站内无匹配        → 交给搜索引擎
+   *   Shift+Enter      → 强制走搜索引擎
+   */
+  function openFirstOrSearch(forceSearch) {
+    const keyword = parsed.keyword
+    if (!keyword) return
+
+    if (!forceSearch && !parsed.viaPrefix) {
+      const bestId = bestMatchId(keyword)
+      if (bestId) {
+        handlers.onOpenSite(bestId)
+        return
+      }
+    }
+    goSearch(parsed.engine || currentEngine(), keyword)
+  }
+
+  function updateParsed() {
+    parsed = resolveQuery(query, currentEngine())
+    renderEngineButton()
+    renderEmptyState()
+  }
+
+  function renderEmptyState() {
+    const engine = activeEngine()
+    const keyword = parsed.keyword
+    if (!keyword) return
+
+    el.emptyKw.textContent = keyword
+    el.emptyBadge.textContent = engine.short
+    el.emptyBadge.style.setProperty('--ec', engine.color)
+    el.emptyEngine.textContent = engine.name
+
+    el.emptyEngines.innerHTML = SEARCH_ENGINES
+      .filter((item) => item.id !== engine.id)
+      .slice(0, 5)
+      .map((item) => `<button class="engine-chip" data-engine="${esc(item.id)}" type="button">
+          <span class="engine-badge" style="--ec:${item.color}">${esc(item.short)}</span>
+          <span>${esc(item.name)}</span>
+        </button>`)
+      .join('')
+  }
+
   el.search.addEventListener('input', () => {
-    query = el.search.value.trim()
-    el.searchClear.hidden = !query
+    query = el.search.value
+    el.searchClear.hidden = !query.trim()
+    siteIndex = null
+    updateParsed()
     applyFilter()
   })
 
   el.search.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.stopPropagation()
+      if (!el.engineMenu.hidden) { closeEngineMenu(); return }
       clearSearch()
-    } else if (event.key === 'Enter') {
-      const first = el.categories.querySelector('.site-card:not([hidden])')
-      const hotFirst = el.hotGrid.querySelector('.hot-item:not([hidden])')
-      const target = query ? (hotFirst || first) : null
-      if (target) {
-        event.preventDefault()
-        handlers.onOpenSite(target.dataset.id)
-      }
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      openFirstOrSearch(event.shiftKey)
     }
   })
 
   el.searchClear.addEventListener('click', clearSearch)
 
+  el.emptySearchBtn.addEventListener('click', () => {
+    goSearch(parsed.engine || currentEngine(), parsed.keyword)
+  })
+
+  el.emptyEngines.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-engine]')
+    if (!chip) return
+    goSearch(getEngine(chip.dataset.engine), parsed.keyword)
+  })
+
   function clearSearch() {
     el.search.value = ''
     query = ''
+    parsed = { engine: null, keyword: '', viaPrefix: false }
     el.searchClear.hidden = true
+    siteIndex = null
+    closeEngineMenu()
+    renderEngineButton()
     applyFilter()
     el.search.focus()
   }
@@ -196,7 +377,6 @@ export function createUI(handlers) {
 
     el.hotGrid.innerHTML = items.map((site) => `
       <a class="hot-item" href="${esc(site.url)}" data-id="${esc(site.id)}"
-         data-search="${esc(searchTextOf(site, ''))}"
          ${state.editing ? 'draggable="true"' : ''} title="${esc(site.name)}">
         <span class="hot-tile">${iconHtml(site)}</span>
         <span class="hot-name">${esc(site.name)}</span>
@@ -259,7 +439,7 @@ export function createUI(handlers) {
         const isHot = state.profile.hot.includes(site.id)
         return `
         <div class="site-card" data-id="${esc(site.id)}" data-cat="${esc(cat.id)}"
-             data-search="${esc(searchTextOf(site, cat.name))}" role="link" tabindex="0">
+             role="link" tabindex="0">
           ${iconHtml(site)}
           <span class="site-text">
             <span class="site-name">${esc(site.name)}</span>
@@ -334,46 +514,55 @@ export function createUI(handlers) {
   }
 
   function applyFilter() {
-    const q = query.toLowerCase()
+    const keyword = parsed.keyword
+    const hasQuery = Boolean(keyword)
+    if (hasQuery && !siteIndex) siteIndex = buildSiteIndex()
+
+    const isHit = (node) => {
+      if (!hasQuery) return true
+      const site = siteIndex.get(node.dataset.id)
+      return Boolean(site) && scoreSite(site, keyword) > 0
+    }
+
     let visible = 0
     el.categories.querySelectorAll('.cat-block').forEach((block) => {
-      const cards = block.querySelectorAll('.site-card')
       let shown = 0
-      cards.forEach((card) => {
-        const hit = !q || (card.dataset.search || '').includes(q)
+      block.querySelectorAll('.site-card').forEach((card) => {
+        const hit = isHit(card)
         card.hidden = !hit
         if (hit) shown += 1
       })
       const addBtn = block.querySelector('.add-card')
-      if (addBtn) addBtn.hidden = Boolean(q)
+      if (addBtn) addBtn.hidden = hasQuery
       const catAllowed = snapshot
         ? snapshot.activeCategory === 'all' || snapshot.activeCategory === block.dataset.cat
         : true
-      block.hidden = !(catAllowed && (shown > 0 || (snapshot && snapshot.editing)))
+      block.hidden = !(catAllowed && (shown > 0 || Boolean(snapshot && snapshot.editing)))
       visible += shown
     })
 
     el.hotGrid.querySelectorAll('.hot-item').forEach((item) => {
-      const hit = !q || (item.dataset.search || '').includes(q)
-      item.hidden = !hit
+      item.hidden = !isHit(item)
     })
 
     const addCatRow = el.categories.querySelector('.add-cat-row')
-    if (addCatRow) addCatRow.hidden = Boolean(q)
+    if (addCatRow) addCatRow.hidden = hasQuery
 
-    el.hotSection.hidden = Boolean(q) && !el.hotGrid.querySelector('.hot-item:not([hidden])')
-    if (recentSection) recentSection.hidden = Boolean(q) || recentSection.dataset.empty === '1'
+    el.hotSection.hidden = hasQuery && !el.hotGrid.querySelector('.hot-item:not([hidden])')
+    if (recentSection) recentSection.hidden = hasQuery || recentSection.dataset.empty === '1'
 
-    el.empty.hidden = !q || visible > 0
+    el.empty.hidden = !hasQuery || visible > 0
   }
 
   function render(state) {
     snapshot = state
+    siteIndex = null
     renderHot(state)
     renderRecent(state)
     renderTabs(state)
     renderCategories(state)
     renderChrome(state)
+    renderEngineButton()
     applyFilter()
   }
 

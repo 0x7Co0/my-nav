@@ -206,3 +206,53 @@ export const DEFAULT_PROFILE = normalizeProfile({
     },
   ],
 })
+
+/* ---------------- 搜索引擎 ---------------- */
+
+/**
+ * 前缀用于在搜索框里快速指定引擎，例如「g vue」= 用 Google 搜 vue。
+ * 匹配时取最长前缀，所以 b 是百度、bi 是 Bing、bili 是 B 站。
+ */
+export const SEARCH_ENGINES = [
+  {
+    id: 'baidu', name: '百度', short: '百', color: '#2932e1',
+    prefixes: ['b', 'bd'],
+    template: 'https://www.baidu.com/s?wd=%s',
+  },
+  {
+    id: 'google', name: 'Google', short: 'G', color: '#4285f4',
+    prefixes: ['g'],
+    template: 'https://www.google.com/search?q=%s',
+  },
+  {
+    id: 'bing', name: 'Bing', short: 'B', color: '#0b7c8f',
+    prefixes: ['bi'],
+    template: 'https://www.bing.com/search?q=%s',
+  },
+  {
+    id: 'github', name: 'GitHub', short: 'GH', color: '#24292f',
+    prefixes: ['gh'],
+    template: 'https://github.com/search?q=%s&type=repositories',
+  },
+  {
+    id: 'zhihu', name: '知乎', short: '知', color: '#0084ff',
+    prefixes: ['zh', 'z'],
+    template: 'https://www.zhihu.com/search?type=content&q=%s',
+  },
+  {
+    id: 'bilibili', name: 'B 站', short: '哔', color: '#fb7299',
+    prefixes: ['bili', 'v'],
+    template: 'https://search.bilibili.com/all?keyword=%s',
+  },
+  {
+    id: 'wiki', name: '维基', short: 'W', color: '#54595d',
+    prefixes: ['w'],
+    template: 'https://zh.wikipedia.org/w/index.php?search=%s',
+  },
+]
+
+export const DEFAULT_ENGINE_ID = 'baidu'
+
+export function getEngine(id) {
+  return SEARCH_ENGINES.find((engine) => engine.id === id) || SEARCH_ENGINES[0]
+}

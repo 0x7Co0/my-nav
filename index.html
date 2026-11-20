@@ -6,6 +6,13 @@
 <title>我的导航</title>
 <meta name="description" content="个人导航站：常去站点 + 分类收藏，支持多设备同步">
 <meta name="theme-color" content="#f7f8fa">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="导航">
+<meta name="format-detection" content="telephone=no">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -17,9 +24,16 @@
         <path d="M16.5 16.5 21 21"></path>
       </svg>
       <input id="search-input" type="search" autocomplete="off" spellcheck="false"
-             placeholder="搜索站点名称、网址或关键词" aria-label="搜索站点">
-      <kbd class="search-kbd">/</kbd>
+             placeholder="搜索站点，无匹配时回车搜全网" aria-label="搜索站点或关键词">
       <button id="search-clear" class="search-clear" title="清空" aria-label="清空搜索" hidden>&times;</button>
+      <div class="engine-picker">
+        <button id="engine-btn" class="engine-btn" title="切换搜索引擎" aria-haspopup="listbox" aria-expanded="false">
+          <span class="engine-badge" id="engine-badge">百</span>
+          <span class="engine-label" id="engine-label">百度</span>
+          <svg class="engine-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <div id="engine-menu" class="engine-menu" role="listbox" aria-label="搜索引擎" hidden></div>
+      </div>
     </div>
     <div class="topbar-actions">
       <button id="btn-theme" class="icon-btn" title="切换深浅色" aria-label="切换深浅色">
@@ -49,13 +63,21 @@
     <div id="categories" class="categories"></div>
 
     <div id="empty-state" class="empty-state" hidden>
-      <p class="empty-title">没有匹配的站点</p>
-      <p class="empty-hint">换个关键词试试，或按 Esc 清空搜索</p>
+      <div class="empty-card">
+        <p class="empty-title">站内没有「<span id="empty-kw"></span>」</p>
+        <p class="empty-hint">按 Enter 直接用搜索引擎打开</p>
+        <button id="empty-search-btn" class="search-go" type="button">
+          <span class="engine-badge" id="empty-badge">百</span>
+          <span class="search-go-text">用 <b id="empty-engine">百度</b> 搜索</span>
+          <kbd>Enter</kbd>
+        </button>
+        <div id="empty-engines" class="engine-chips"></div>
+      </div>
     </div>
 
     <footer class="footer">
       <span><kbd>/</kbd> 搜索</span>
-      <span><kbd>Enter</kbd> 打开首个</span>
+      <span><kbd>Enter</kbd> 直达</span>
       <span><kbd>1</kbd>&ndash;<kbd>9</kbd> 切分类</span>
       <span><kbd>Ctrl</kbd>+<kbd>B</kbd> 编辑</span>
       <span id="sync-state" class="sync-state"></span>

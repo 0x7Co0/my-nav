@@ -418,3 +418,48 @@ export function exportDialog({ json, onCopy }) {
     },
   })
 }
+
+/* ---------------- 快速添加书签 ---------------- */
+
+/**
+ * 生成 bookmarklet：在任意网页点击它，会打开导航站并预填当前页地址与标题。
+ * 用这种方式替代浏览器扩展，零安装成本。
+ */
+export function bookmarkletDialog({ origin }) {
+  const href = "javascript:(function(){window.open('" + origin
+    + "/?add='+encodeURIComponent(location.href)"
+    + "+'&title='+encodeURIComponent(document.title),'_blank')})()"
+
+  return openModal({
+    title: '一键添加到导航站',
+    body: `
+      <div class="auth-tip">
+        把下面这个按钮<b>拖到浏览器的书签栏</b>。以后在任意网页点一下它，
+        导航站会自己打开，并把当前网址和标题填好，你只需选个分类。
+      </div>
+      <div class="bookmarklet-stage">
+        <a class="bookmarklet-chip" href="${href}" draggable="true">添加到导航</a>
+      </div>
+      <p class="field-hint" style="text-align:center;margin-bottom:14px">
+        拖不动？也可以新建一个书签，把下面的代码粘到「网址」里。
+      </p>
+      <div class="field" style="margin-bottom:0">
+        <textarea class="import-area" style="min-height:76px" readonly>${esc(href)}</textarea>
+      </div>`,
+    footer: `<button class="btn" data-cancel>关闭</button>
+             <button class="btn btn-primary" data-copy>复制代码</button>`,
+    onMount(api) {
+      api.el.querySelector('[data-cancel]').addEventListener('click', () => api.close())
+      api.el.querySelector('[data-copy]').addEventListener('click', async () => {
+        const area = api.el.querySelector('textarea')
+        try {
+          await navigator.clipboard.writeText(href)
+        } catch {
+          area.select()
+          document.execCommand('copy')
+        }
+        toast('已复制，粘到书签的网址里即可')
+      })
+    },
+  })
+}
