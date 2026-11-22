@@ -47,10 +47,7 @@ export function createUI(handlers) {
     emptyEngines: $('#empty-engines'),
     search: $('#search-input'),
     searchClear: $('#search-clear'),
-    engineBtn: $('#engine-btn'),
-    engineBadge: $('#engine-badge'),
-    engineLabel: $('#engine-label'),
-    engineMenu: $('#engine-menu'),
+    engineBar: $('#engine-bar'),
     accountName: $('#account-name'),
     accountAvatar: $('#account-avatar'),
     sync: $('#sync-state'),
@@ -84,63 +81,49 @@ export function createUI(handlers) {
     return (parsed.viaPrefix && parsed.engine) ? parsed.engine : currentEngine()
   }
 
-  function renderEngineButton() {
-    const engine = activeEngine()
-    el.engineBadge.textContent = engine.short
-    el.engineBadge.style.setProperty('--ec', engine.color)
-    el.engineLabel.textContent = engine.name
-  }
-
-  function renderEngineMenu() {
-    el.engineMenu.innerHTML = SEARCH_ENGINES.map((engine) => `
-      <button class="engine-item ${engine.id === engineId ? 'is-active' : ''}"
-              data-engine="${esc(engine.id)}" role="option"
-              aria-selected="${engine.id === engineId}" type="button">
+  function renderEngineBar() {
+    const active = activeEngine()
+    el.engineBar.innerHTML = SEARCH_ENGINES.map((engine) => `
+      <button class="engine-tab ${engine.id === active.id ? 'is-active' : ''}"
+              data-engine="${esc(engine.id)}" role="tab"
+              aria-selected="${engine.id === active.id}" type="button">
         <span class="engine-badge" style="--ec:${engine.color}">${esc(engine.short)}</span>
-        <span class="engine-item-name">${esc(engine.name)}</span>
-        <span class="engine-item-prefix">${esc(engine.prefixes[0])}</span>
+        <span class="engine-tab-name">${esc(engine.name)}</span>
       </button>`).join('')
   }
 
-  function openEngineMenu() {
-    renderEngineMenu()
-    el.engineMenu.hidden = false
-    el.engineBtn.setAttribute('aria-expanded', 'true')
-  }
-
-  function closeEngineMenu() {
-    el.engineMenu.hidden = true
-    el.engineBtn.setAttribute('aria-expanded', 'false')
+  /** 输入过程中只切换选中态，避免整行重建造成闪烁 */
+  function syncEngineBar() {
+    const activeId = activeEngine().id
+    el.engineBar.querySelectorAll('.engine-tab').forEach((tab) => {
+      const on = tab.dataset.engine === activeId
+      tab.classList.toggle('is-active', on)
+      tab.setAttribute('aria-selected', String(on))
+    })
   }
 
   function setEngine(id) {
     if (!SEARCH_ENGINES.some((engine) => engine.id === id)) return
     engineId = id
     try { localStorage.setItem(ENGINE_KEY, id) } catch { /* 忽略 */ }
-    closeEngineMenu()
+
+    // 手动点选时去掉输入里的前缀，否则高亮和用户的选择会打架
+    if (parsed.viaPrefix) {
+      query = parsed.keyword
+      el.search.value = query
+      el.searchClear.hidden = !query.trim()
+    }
+
     parsed = resolveQuery(query, currentEngine())
-    renderEngineButton()
+    renderEngineBar()
     applyFilter()
     el.search.focus()
   }
 
-  el.engineBtn.addEventListener('click', (event) => {
-    event.stopPropagation()
-    if (el.engineMenu.hidden) openEngineMenu()
-    else closeEngineMenu()
-  })
-
-  el.engineMenu.addEventListener('click', (event) => {
-    const item = event.target.closest('[data-engine]')
-    if (!item) return
-    event.stopPropagation()
-    setEngine(item.dataset.engine)
-  })
-
-  document.addEventListener('click', (event) => {
-    if (el.engineMenu.hidden) return
-    if (event.target.closest('.engine-picker')) return
-    closeEngineMenu()
+  el.engineBar.addEventListener('click', (event) => {
+    const tab = event.target.closest('[data-engine]')
+    if (!tab) return
+    setEngine(tab.dataset.engine)
   })
 
   /* ---------- 搜索 ---------- */
@@ -198,7 +181,7 @@ export function createUI(handlers) {
 
   function updateParsed() {
     parsed = resolveQuery(query, currentEngine())
-    renderEngineButton()
+    syncEngineBar()
     renderEmptyState()
   }
 
@@ -233,7 +216,6 @@ export function createUI(handlers) {
   el.search.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.stopPropagation()
-      if (!el.engineMenu.hidden) { closeEngineMenu(); return }
       clearSearch()
       return
     }
@@ -261,8 +243,7 @@ export function createUI(handlers) {
     parsed = { engine: null, keyword: '', viaPrefix: false }
     el.searchClear.hidden = true
     siteIndex = null
-    closeEngineMenu()
-    renderEngineButton()
+    renderEngineBar()
     applyFilter()
     el.search.focus()
   }
@@ -388,6 +369,8 @@ export function createUI(handlers) {
       recentSection = document.createElement('section')
       recentSection.className = 'section recent-section'
       recentSection.hidden = true
+      // 这个区块是动态创建的，必须单独绑一次，否则 favicon 404 时图片会留成空白块
+      recentSection.addEventListener('error', onImgError, true)
       el.hotSection.after(recentSection)
     }
     const index = new Map(flattenSites(state.profile).map((s) => [s.id, s]))
@@ -562,7 +545,7 @@ export function createUI(handlers) {
     renderTabs(state)
     renderCategories(state)
     renderChrome(state)
-    renderEngineButton()
+    renderEngineBar()
     applyFilter()
   }
 
