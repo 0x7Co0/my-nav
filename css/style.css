@@ -20,7 +20,7 @@
   --radius-s: 9px;
   --radius-m: 13px;
   --radius-l: 18px;
-  --topbar-h: 88px;
+  --topbar-h: 92px;
 }
 
 html[data-theme='dark'] {
@@ -102,7 +102,7 @@ kbd {
   align-items: flex-start;
   gap: 12px;
   min-height: var(--topbar-h);
-  padding: 10px 24px 9px;
+  padding: 9px 24px 8px;
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   backdrop-filter: saturate(180%) blur(14px);
   -webkit-backdrop-filter: saturate(180%) blur(14px);
@@ -117,7 +117,7 @@ kbd {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .search {
@@ -175,34 +175,50 @@ kbd {
 }
 .search-clear:hover { background: var(--surface-2); color: var(--text); }
 
-/* ---------- 搜索引擎切换 ---------- */
+/* ---------- 搜索引擎切换：胶囊分段控件 ---------- */
 .engine-bar {
-  display: flex;
-  justify-content: center;
+  align-self: center;
+  display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin: 0 -2px;
-  padding: 0 2px;
+  max-width: 100%;
+  padding: 3px;
+  overflow-x: auto;
+  background: var(--surface-2);
+  border-radius: 999px;
+  scrollbar-width: none;
 }
+.engine-bar::-webkit-scrollbar { display: none; }
 
 .engine-tab {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px 0 4px;
+  height: 26px;
+  padding: 0 10px 0 5px;
   font-size: 12px;
   color: var(--text-3);
-  border: 1px solid transparent;
-  border-radius: 12px;
-  transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+  border-radius: 999px;
+  transition: color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
-.engine-tab:hover { color: var(--text-2); background: var(--surface-2); }
+.engine-tab:hover { color: var(--text-2); }
+
 .engine-tab.is-active {
   color: var(--text);
   background: var(--surface);
-  border-color: var(--border);
-  box-shadow: var(--shadow-1);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.13);
+}
+
+html[data-theme='dark'] .engine-tab.is-active {
+  /* 深色下 surface 比 surface-2 更暗，滑块要用更亮的一层才不会显得凹陷 */
+  background: var(--surface-3);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.engine-tab-name {
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .engine-badge {
@@ -221,11 +237,12 @@ kbd {
 }
 
 .engine-tab .engine-badge {
-  width: 16px;
-  height: 16px;
-  font-size: 8px;
+  width: 15px;
+  height: 15px;
+  font-size: 7.5px;
   border-radius: 4px;
-  opacity: 0.88;
+  opacity: 0.5;
+  transition: opacity 0.16s ease;
 }
 .engine-tab.is-active .engine-badge { opacity: 1; }
 
@@ -831,18 +848,16 @@ body.editing .card-actions { display: flex; }
 }
 
 @media (max-width: 780px) {
-  :root { --topbar-h: 84px; }
+  :root { --topbar-h: 90px; }
   .topbar { padding: 8px 14px 7px; gap: 8px; }
   .topbar-side { display: none; }
   .search-area { flex: 1 1 auto; }
   .topbar-actions { flex: 0 0 auto; }
   .engine-bar {
+    align-self: stretch;
     justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
-  .engine-bar::-webkit-scrollbar { display: none; }
   .main { padding: 20px 14px 32px; }
   .hot-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
   .cat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
