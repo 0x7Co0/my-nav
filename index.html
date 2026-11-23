@@ -16,6 +16,11 @@
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+<div id="boot-guard" class="boot-guard">
+  <span class="boot-dot"></span>
+  <p class="boot-text">正在加载</p>
+</div>
+
 <div id="app">
   <header class="topbar">
     <div class="topbar-side" aria-hidden="true"></div>
@@ -86,5 +91,17 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script type="module" src="js/main.js"></script>
+<script>
+  setTimeout(function () {
+    if (window.__NAV_READY__) return
+    var guard = document.getElementById('boot-guard')
+    if (!guard) return
+    guard.classList.add('is-fail')
+    guard.innerHTML = '<p class="boot-fail">页面没能启动。<br>'
+      + '常见原因是部署时缺少 <code>js/config.js</code>。'
+      + '请确认 Cloudflare 的构建命令设为 <code>node build.mjs</code>，'
+      + '并在环境变量里配置 <code>SUPABASE_URL</code> 与 <code>SUPABASE_ANON_KEY</code>。</p>'
+  }, 5000)
+</script>
 </body>
 </html>

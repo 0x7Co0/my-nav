@@ -16,3 +16,6 @@ dist/
 
 # Cloudflare 部署时的本地缓存
 .wrangler/
+
+# 真实配置由 build.mjs 从环境变量生成，或本地手填，不进版本库
+js/config.js

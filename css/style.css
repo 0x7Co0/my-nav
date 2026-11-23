@@ -966,6 +966,52 @@ body.editing .card-actions { display: flex; }
 .bookmarklet-chip:hover { filter: brightness(1.06); }
 .bookmarklet-chip:active { cursor: grabbing; }
 
+/* ---------- 启动守卫：避免白屏时看不出原因 ---------- */
+.boot-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg);
+  transition: opacity 0.25s ease;
+}
+.boot-guard.is-done { opacity: 0; pointer-events: none; }
+
+.boot-text { font-size: 13px; color: var(--text-3); }
+
+.boot-dot {
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--surface-3);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: boot-spin 0.8s linear infinite;
+}
+@keyframes boot-spin { to { transform: rotate(360deg); } }
+
+.boot-guard.is-fail .boot-dot { display: none; }
+
+.boot-fail {
+  max-width: 360px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--text-2);
+}
+.boot-fail code {
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
 /* ---------- PWA / 刘海屏适配 ---------- */
 @supports (padding-top: env(safe-area-inset-top)) {
   .topbar { padding-top: calc(10px + env(safe-area-inset-top)); }

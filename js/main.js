@@ -355,6 +355,14 @@ document.addEventListener('keydown', (event) => {
 ui.render(store.getState())
 renderTools(false)
 
+/* 首屏已渲染，撤掉启动守卫 */
+const bootGuard = document.getElementById('boot-guard')
+if (bootGuard) {
+  bootGuard.classList.add('is-done')
+  setTimeout(() => bootGuard.remove(), 320)
+}
+window.__NAV_READY__ = true
+
 store.boot().then(() => {
   const state = store.getState()
   if (state.conflictNotice) {
