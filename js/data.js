@@ -100,7 +100,13 @@ export function normalizeProfile(raw) {
     .filter((id, i, arr) => arr.indexOf(id) === i)
     .slice(0, 24)
 
-  return { version: SCHEMA_VERSION, hot, categories: normalizedCats }
+  // 最近访问：随文档一起同步，取最近 12 个，已删除的站点自动剔除
+  const recent = (Array.isArray(source.recent) ? source.recent : [])
+    .filter((id) => typeof id === 'string' && allIds.has(id))
+    .filter((id, i, arr) => arr.indexOf(id) === i)
+    .slice(0, 12)
+
+  return { version: SCHEMA_VERSION, hot, recent, categories: normalizedCats }
 }
 
 export function flattenSites(profile) {

@@ -374,12 +374,14 @@ export function createUI(handlers) {
       el.hotSection.after(recentSection)
     }
     const index = new Map(flattenSites(state.profile).map((s) => [s.id, s]))
-    const items = state.recent.map((id) => index.get(id)).filter(Boolean).slice(0, 8)
+    const items = (state.profile.recent || []).map((id) => index.get(id)).filter(Boolean).slice(0, 8)
     recentSection.hidden = items.length === 0
     recentSection.dataset.empty = items.length ? '0' : '1'
     if (!items.length) { recentSection.innerHTML = ''; return }
+
+    const scope = state.user ? '随账号同步' : '仅本机'
     recentSection.innerHTML = `
-      <div class="section-head"><h2>最近访问</h2><span class="section-meta">自动记录，仅存本机</span></div>
+      <div class="section-head"><h2>最近访问</h2><span class="section-meta">自动记录 · ${scope}</span></div>
       <div class="recent-row">${items.map((site) => `
         <a class="recent-chip" href="${esc(site.url)}" data-id="${esc(site.id)}">
           ${iconHtml(site)}<span>${esc(site.name)}</span>

@@ -30,7 +30,6 @@ const state = {
   editing: false,
   activeCategory: 'all',
   query: '',
-  recent: [],
   conflictNotice: false,
 }
 
@@ -71,23 +70,46 @@ function persistLocal() {
   }
 }
 
-function readRecent() {
+/** 从旧版本迁移：早期「最近访问」单独存在 localStorage，现在并入 profile 一起同步 */
+function migrateLegacyRecent() {
   try {
-    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
-    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string').slice(0, 12) : []
-  } catch {
-    return []
-  }
-}
-
-function rememberVisit(siteId) {
-  const next = [siteId, ...state.recent.filter((id) => id !== siteId)].slice(0, 12)
-  state.recent = next
-  try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+    const raw = localStorage.getItem(RECENT_KEY)
+    if (!raw) return
+    const legacy = JSON.parse(raw)
+    localStorage.removeItem(RECENT_KEY)
+    if (!Array.isArray(legacy) || !legacy.length) return
+    if ((state.profile.recent || []).length) return
+    state.profile.recent = legacy.filter((id) => typeof id === 'string').slice(0, 12)
+    // 走一遍规范化，顺手剔除已经不存在的站点 id
+    state.profile = normalizeProfile(state.profile)
+    persistLocal()
   } catch {
     /* 忽略 */
   }
+}
+
+/**
+ * 记录一次访问。
+ *
+ * 特意不走 commit()：最近访问的变化不应该把本地标记成「有未推送修改」。
+ * 否则下次登录时 syncDown 会优先上行本地数据，把另一台设备新增的站点冲掉。
+ */
+function rememberVisit(siteId) {
+  const cur = state.profile.recent || []
+  if (cur[0] === siteId) return
+  state.profile.recent = [siteId, ...cur.filter((id) => id !== siteId)].slice(0, 12)
+  persistLocal()
+  if (state.user) scheduleSync()
+  emit()
+}
+
+/** 合并本机与云端的记录：本机刚看过的优先，其余按云端顺序补充 */
+function mergeRecent(local, remote) {
+  const out = []
+  for (const id of [...(local || []), ...(remote || [])]) {
+    if (!out.includes(id)) out.push(id)
+  }
+  return out.slice(0, 12)
 }
 
 /* ---------------- 同步 ---------------- */
@@ -150,7 +172,10 @@ async function syncDown(force) {
   // 本机有未推送的修改，优先上行
   if (state.dirty && !force) { await pushUp(false); return }
 
-  state.profile = normalizeProfile(data.payload)
+  const remote = normalizeProfile(data.payload)
+  // 最近访问取并集：本机记录在前、云端补充，任何一端都不会被直接抹掉
+  remote.recent = mergeRecent(state.profile.recent, remote.recent)
+  state.profile = remote
   state.cloudVersion = data.version
   state.dirty = false
   state.syncState = 'synced'
@@ -165,7 +190,7 @@ export async function boot() {
   const local = readLocal()
   if (local.profile) state.profile = local.profile
   state.cloudVersion = local.cloudVersion
-  state.recent = readRecent()
+  migrateLegacyRecent()
   emit()
 
   // 没填 Supabase 配置：纯本地模式，不发任何网络请求
@@ -259,7 +284,7 @@ export function setQuery(q) { state.query = q; emit() }
 export function setEditing(v) { state.editing = v; emit() }
 export function setActiveCategory(id) { state.activeCategory = id; emit() }
 export function clearConflictNotice() { state.conflictNotice = false; emit() }
-export function recordVisit(siteId) { rememberVisit(siteId); emit() }
+export function recordVisit(siteId) { rememberVisit(siteId) }
 
 /* ---------------- 数据修改 ---------------- */
 
