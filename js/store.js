@@ -359,6 +359,27 @@ export function reorderHot(fromId, toId) {
   commit()
 }
 
+/** 调整分类顺序：把 fromId 移到 toId 的前面或后面 */
+export function reorderCategory(fromId, toId, after = false) {
+  if (fromId === toId) return {}
+  const cats = state.profile.categories
+  const from = cats.findIndex((c) => c.id === fromId)
+  if (from === -1) return { error: '分类不存在' }
+
+  const [moved] = cats.splice(from, 1)
+  // 移除后索引会变化，必须重新定位
+  let to = cats.findIndex((c) => c.id === toId)
+  if (to === -1) {
+    cats.splice(from, 0, moved)
+    return { error: '目标分类不存在' }
+  }
+  if (after) to += 1
+
+  cats.splice(to, 0, moved)
+  commit()
+  return {}
+}
+
 /** 跨分类移动站点 */
 export function moveSite(siteId, targetCategoryId, beforeSiteId) {
   let moved = null

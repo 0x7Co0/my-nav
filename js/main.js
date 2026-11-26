@@ -259,6 +259,10 @@ const handlers = {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   },
   onReorderHot: (from, to) => store.reorderHot(from, to),
+  onReorderCategory: (fromId, toId, after) => {
+    const result = store.reorderCategory(fromId, toId, after)
+    if (result && result.error) editor.toast(result.error, true)
+  },
   onMoveSite: (siteId, categoryId, beforeId) => {
     const result = store.moveSite(siteId, categoryId, beforeId)
     if (result.error) editor.toast(result.error, true)

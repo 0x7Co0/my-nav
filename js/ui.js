@@ -351,6 +351,7 @@ export function createUI(handlers) {
     }
     dragSiteId = card.dataset.id
     card.classList.add('dragging')
+    hideCardTip()
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', dragSiteId)
   })
@@ -411,12 +412,147 @@ export function createUI(handlers) {
     handlers.onMoveSite(movingId, targetCategoryId, beforeId)
   })
 
+  /* ---------- 事件：卡片悬浮显示被截断的内容 ---------- */
+
+  let tipCard = null
+  let tipTimer = 0
+
+  function isTruncated(node) {
+    return Boolean(node) && node.scrollWidth > node.clientWidth + 1
+  }
+
+  function hideCardTip() {
+    const tip = document.getElementById('card-tip')
+    if (!tip) return
+    tip.classList.remove('is-on')
+    clearTimeout(tipTimer)
+    tipTimer = setTimeout(() => { tip.hidden = true }, 150)
+  }
+
+  function showCardTip(card) {
+    const tip = document.getElementById('card-tip')
+    if (!tip) return
+    const nameEl = card.querySelector('.site-name')
+    const descEl = card.querySelector('.site-desc')
+
+    // 只有真的被截断时才提示，否则是多余打扰
+    if (!isTruncated(nameEl) && !isTruncated(descEl)) {
+      hideCardTip()
+      return
+    }
+
+    clearTimeout(tipTimer)
+    const name = nameEl ? nameEl.textContent : ''
+    const desc = descEl ? descEl.textContent : ''
+    tip.innerHTML = `<b>${esc(name)}</b>${esc(desc)}`
+    tip.hidden = false
+    tip.style.visibility = 'hidden'
+    tip.classList.add('is-on')
+
+    const rect = card.getBoundingClientRect()
+    const tipW = tip.offsetWidth
+    const tipH = tip.offsetHeight
+    let left = rect.left + rect.width / 2 - tipW / 2
+    left = Math.max(8, Math.min(left, window.innerWidth - tipW - 8))
+    let top = rect.bottom + 8
+    if (top + tipH > window.innerHeight - 8) top = rect.top - tipH - 8
+
+    tip.style.left = `${left}px`
+    tip.style.top = `${Math.max(8, top)}px`
+    tip.style.visibility = ''
+  }
+
+  el.categories.addEventListener('mouseover', (event) => {
+    const card = event.target.closest('.site-card')
+    if (card === tipCard) return
+    tipCard = card
+    // 编辑模式下鼠标在忙着拖拽，不弹提示
+    if (!card || (snapshot && snapshot.editing)) {
+      hideCardTip()
+      return
+    }
+    showCardTip(card)
+  })
+
+  el.categories.addEventListener('mouseleave', () => {
+    tipCard = null
+    hideCardTip()
+  })
+
+  window.addEventListener('scroll', () => {
+    tipCard = null
+    hideCardTip()
+  }, { passive: true })
+
   /* ---------- 事件：分类 tab ---------- */
   el.tabs.addEventListener('click', (event) => {
     const tab = event.target.closest('.tab')
     if (!tab) return
     if (tab.dataset.cat === '__add') { handlers.onAddCategory(); return }
     handlers.onSelectCategory(tab.dataset.cat)
+  })
+
+  /* ---------- 事件：分类标签拖拽排序 ---------- */
+
+  let dragTabId = null
+
+  const isMovableTab = (tab) => Boolean(tab)
+    && tab.dataset.cat !== 'all'
+    && tab.dataset.cat !== '__add'
+
+  function clearTabHints() {
+    el.tabs
+      .querySelectorAll('.drop-before, .drop-after')
+      .forEach((node) => node.classList.remove('drop-before', 'drop-after'))
+  }
+
+  el.tabs.addEventListener('dragstart', (event) => {
+    const tab = event.target.closest('.tab')
+    if (!tab || !snapshot || !snapshot.editing || !isMovableTab(tab)) {
+      event.preventDefault()
+      return
+    }
+    dragTabId = tab.dataset.cat
+    tab.classList.add('dragging')
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', dragTabId)
+  })
+
+  el.tabs.addEventListener('dragend', () => {
+    dragTabId = null
+    el.tabs.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'))
+    clearTabHints()
+  })
+
+  el.tabs.addEventListener('dragover', (event) => {
+    if (!dragTabId) return
+    const tab = event.target.closest('.tab')
+    if (!tab || !isMovableTab(tab) || tab.dataset.cat === dragTabId) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    clearTabHints()
+    const rect = tab.getBoundingClientRect()
+    const after = event.clientX > rect.left + rect.width / 2
+    tab.classList.add(after ? 'drop-after' : 'drop-before')
+  })
+
+  el.tabs.addEventListener('drop', (event) => {
+    if (!dragTabId) return
+    const tab = event.target.closest('.tab')
+    if (!tab || !isMovableTab(tab)) return
+    event.preventDefault()
+
+    const rect = tab.getBoundingClientRect()
+    const after = event.clientX > rect.left + rect.width / 2
+    const movingId = dragTabId
+    const targetId = tab.dataset.cat
+
+    dragTabId = null
+    el.tabs.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'))
+    clearTabHints()
+
+    if (movingId === targetId) return
+    handlers.onReorderCategory(movingId, targetId, after)
   })
 
   el.editBtn.addEventListener('click', () => handlers.onToggleEdit())
@@ -479,7 +615,8 @@ export function createUI(handlers) {
       `<button class="tab ${state.activeCategory === 'all' ? 'is-active' : ''}" data-cat="all">
         全部<span class="tab-count">${total}</span></button>`,
       ...state.profile.categories.map((cat) => `
-        <button class="tab ${state.activeCategory === cat.id ? 'is-active' : ''}" data-cat="${esc(cat.id)}">
+        <button class="tab ${state.activeCategory === cat.id ? 'is-active' : ''}" data-cat="${esc(cat.id)}"
+                ${state.editing ? 'draggable="true"' : ''}>
           ${esc(cat.name)}<span class="tab-count">${cat.sites.length}</span></button>`),
     ]
     if (state.editing) tabs.push('<button class="tab tab-add" data-cat="__add">+ 分类</button>')
@@ -506,6 +643,9 @@ export function createUI(handlers) {
           <span class="site-text">
             <span class="site-name">${esc(site.name)}</span>
             <span class="site-desc">${esc(site.desc || (site.url ? new URL(site.url).hostname : ''))}</span>
+          </span>
+          <span class="card-go" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
           </span>
           <span class="card-actions">
             <button class="mini-btn ${isHot ? 'is-on' : ''}" data-act="star" data-site="${esc(site.id)}" title="${isHot ? '取消常去' : '加入常去'}">${ICON_STAR}</button>
