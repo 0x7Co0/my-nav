@@ -259,6 +259,10 @@ const handlers = {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   },
   onReorderHot: (from, to) => store.reorderHot(from, to),
+  onMoveSite: (siteId, categoryId, beforeId) => {
+    const result = store.moveSite(siteId, categoryId, beforeId)
+    if (result.error) editor.toast(result.error, true)
+  },
   onToggleEdit: () => {
     const next = !store.getState().editing
     store.setEditing(next)
@@ -291,17 +295,46 @@ const tools = document.createElement('span')
 tools.className = 'footer-tools'
 footer.insertBefore(tools, syncStateEl)
 
+/**
+ * 重试所有加载失败的站点图标。
+ * 加时间戳参数是为了绕开浏览器缓存——否则会把上一次的 404 结果直接复用。
+ */
+function refreshIcons() {
+  const imgs = document.querySelectorAll('.site-icon img')
+  let retried = 0
+
+  imgs.forEach((img) => {
+    if (!img.classList.contains('is-broken')) return
+    const raw = img.getAttribute('src') || ''
+    if (!raw || raw.startsWith('data:')) return
+    try {
+      const url = new URL(raw, location.href)
+      url.searchParams.set('_r', String(Date.now()))
+      img.classList.remove('is-broken')
+      img.src = url.toString()
+      retried += 1
+    } catch {
+      /* 跳过非法地址 */
+    }
+  })
+
+  if (retried) editor.toast(`正在重试 ${retried} 个图标`)
+  else editor.toast('所有图标都正常')
+}
+
 function renderTools(editing) {
   tools.hidden = !editing
   if (!editing) { tools.innerHTML = ''; return }
   tools.innerHTML = `
     <button class="footer-btn" data-tool="quickadd">快速添加</button>
+    <button class="footer-btn" data-tool="icons">刷新图标</button>
     <button class="footer-btn" data-tool="import">导入书签</button>
     <button class="footer-btn" data-tool="export">导出备份</button>
     <button class="footer-btn" data-tool="reset">恢复默认</button>`
   tools.querySelectorAll('[data-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (btn.dataset.tool === 'quickadd') openBookmarklet()
+      if (btn.dataset.tool === 'icons') refreshIcons()
       if (btn.dataset.tool === 'import') void openImport()
       if (btn.dataset.tool === 'export') openExport()
       if (btn.dataset.tool === 'reset') void resetAll()

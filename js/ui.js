@@ -60,6 +60,7 @@ export function createUI(handlers) {
   let parsed = { engine: null, keyword: '', viaPrefix: false }
   let engineId = readEngineId()
   let dragId = null
+  let dragSiteId = null
   let snapshot = null
   let recentSection = null
   let siteIndex = null
@@ -334,6 +335,82 @@ export function createUI(handlers) {
     }
   })
 
+  /* ---------- 事件：分类内与跨分类拖拽 ---------- */
+
+  function clearCardHints() {
+    el.categories
+      .querySelectorAll('.drop-before, .drop-after, .drop-into')
+      .forEach((node) => node.classList.remove('drop-before', 'drop-after', 'drop-into'))
+  }
+
+  el.categories.addEventListener('dragstart', (event) => {
+    const card = event.target.closest('.site-card')
+    if (!card || !snapshot || !snapshot.editing) {
+      event.preventDefault()
+      return
+    }
+    dragSiteId = card.dataset.id
+    card.classList.add('dragging')
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', dragSiteId)
+  })
+
+  el.categories.addEventListener('dragend', () => {
+    dragSiteId = null
+    el.categories.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'))
+    clearCardHints()
+  })
+
+  el.categories.addEventListener('dragover', (event) => {
+    if (!dragSiteId) return
+    const grid = event.target.closest('.cat-grid')
+    if (!grid) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    clearCardHints()
+
+    const card = event.target.closest('.site-card')
+    if (card && card.dataset.id !== dragSiteId) {
+      const rect = card.getBoundingClientRect()
+      const after = event.clientX > rect.left + rect.width / 2
+      card.classList.add(after ? 'drop-after' : 'drop-before')
+    } else {
+      grid.classList.add('drop-into')
+    }
+  })
+
+  el.categories.addEventListener('drop', (event) => {
+    if (!dragSiteId) return
+    const grid = event.target.closest('.cat-grid')
+    if (!grid) return
+    event.preventDefault()
+
+    const block = grid.closest('.cat-block')
+    const targetCategoryId = block ? block.dataset.cat : ''
+    const card = event.target.closest('.site-card')
+
+    // 落点在卡片左半边 → 插到它前面；右半边 → 插到它后面
+    let beforeId = null
+    if (card && card.dataset.id !== dragSiteId) {
+      const rect = card.getBoundingClientRect()
+      const after = event.clientX > rect.left + rect.width / 2
+      if (after) {
+        const next = card.nextElementSibling
+        beforeId = next && next.classList.contains('site-card') ? next.dataset.id : null
+      } else {
+        beforeId = card.dataset.id
+      }
+    }
+
+    const movingId = dragSiteId
+    dragSiteId = null
+    clearCardHints()
+    el.categories.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'))
+
+    if (!targetCategoryId || !movingId) return
+    handlers.onMoveSite(movingId, targetCategoryId, beforeId)
+  })
+
   /* ---------- 事件：分类 tab ---------- */
   el.tabs.addEventListener('click', (event) => {
     const tab = event.target.closest('.tab')
@@ -424,7 +501,7 @@ export function createUI(handlers) {
         const isHot = state.profile.hot.includes(site.id)
         return `
         <div class="site-card" data-id="${esc(site.id)}" data-cat="${esc(cat.id)}"
-             role="link" tabindex="0">
+             role="link" tabindex="0" ${editing ? 'draggable="true"' : ''}>
           ${iconHtml(site)}
           <span class="site-text">
             <span class="site-name">${esc(site.name)}</span>

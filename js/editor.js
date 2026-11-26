@@ -1,6 +1,8 @@
 /**
  * 弹窗与表单：站点编辑、分类管理、账号、导入导出
  */
+import { guessNameFromUrl } from './data.js'
+
 const root = () => document.getElementById('modal-root')
 
 function esc(value) {
@@ -169,6 +171,17 @@ export function siteForm({ site, categories, defaultCategoryId, onSubmit }) {
       urlEl.addEventListener('input', refreshPreview)
       iconEl.addEventListener('input', refreshPreview)
       refreshPreview()
+
+      // 填完网址后自动补名称，名称已有内容则不覆盖
+      const autofillName = () => {
+        if (nameEl.value.trim()) return
+        const guess = guessNameFromUrl(urlEl.value)
+        if (!guess) return
+        nameEl.value = guess
+        refreshPreview()
+      }
+      urlEl.addEventListener('blur', autofillName)
+      urlEl.addEventListener('paste', () => setTimeout(autofillName, 0))
 
       const submit = () => {
         const name = nameEl.value.trim()

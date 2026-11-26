@@ -262,3 +262,41 @@ export const DEFAULT_ENGINE_ID = 'baidu'
 export function getEngine(id) {
   return SEARCH_ENGINES.find((engine) => engine.id === id) || SEARCH_ENGINES[0]
 }
+
+/* ---------------- 新增站点时的名称推断 ---------------- */
+
+/**
+ * 域名 → 已知站点名。
+ * 用内置站点自动建表，粘贴 github.com 能得到「GitHub」，粘贴 zhihu.com 能得到「知乎」。
+ */
+const DOMAIN_NAME_MAP = (() => {
+  const map = new Map()
+  for (const category of DEFAULT_PROFILE.categories) {
+    for (const site of category.sites) {
+      const domain = getDomain(site.url)
+      if (domain && !map.has(domain)) map.set(domain, site.name)
+    }
+  }
+  return map
+})()
+
+/**
+ * 从网址猜一个站点名：命中内置词典就用原名，否则取主域名并首字母大写。
+ * 只是省一次手动输入，填错了用户自己改就行。
+ */
+export function guessNameFromUrl(input) {
+  // 用户可能直接粘 github.com，先补全协议再解析
+  const domain = getDomain(normalizeUrl(input))
+  if (!domain) return ''
+
+  const known = DOMAIN_NAME_MAP.get(domain)
+  if (known) return known
+
+  const parts = domain.split('.')
+  // 处理 co.uk / com.cn 这类双段后缀
+  const isDoubleTld = parts.length >= 3 && /^(com|co|net|org|gov|edu|ac)$/i.test(parts[parts.length - 2])
+  const core = isDoubleTld ? parts[parts.length - 3] : parts[parts.length - 2]
+
+  if (!core || core.length < 2) return ''
+  return core.charAt(0).toUpperCase() + core.slice(1)
+}
