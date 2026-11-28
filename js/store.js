@@ -375,10 +375,23 @@ export function updateSite(siteId, patch) {
   for (const category of state.profile.categories) {
     const idx = category.sites.findIndex((s) => s.id === siteId)
     if (idx === -1) continue
-    const merged = normalizeSite({ ...category.sites[idx], ...patch, id: siteId })
+    const before = category.sites[idx]
+    const merged = normalizeSite({ ...before, ...patch, id: siteId })
     if (!merged) return { error: '网址格式不正确' }
     category.sites[idx] = merged
     commit()
+
+    // 管理员改的站点若已公开，同步刷新公开副本，否则公共区会一直显示旧名字/旧地址
+    if (state.isAdmin && isPublished(before.url)) {
+      const renamed = urlKey(before.url) !== urlKey(merged.url)
+      const syncPublicCopy = async () => {
+        if (renamed) await cloud.unpublishSite(before.url)
+        await cloud.publishSite(merged, category.name)
+        await refreshPublic(false)
+      }
+      void syncPublicCopy().catch(() => {})
+    }
+
     return { site: merged }
   }
   return { error: '站点不存在' }
