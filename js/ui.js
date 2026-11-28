@@ -31,12 +31,23 @@ const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3
 const ICON_TRASH = '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>'
 const ICON_STAR = '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 10l6.1-.9z"/></svg>'
 const ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>'
+const ICON_GLOBE = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg>'
+
+/** 仅用于比较「这个网址是否已公开」，不影响实际链接 */
+const urlKey = (url) => String(url || '').trim().replace(/\/+$/, '').toLowerCase()
+
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' }
+}
 
 export function createUI(handlers) {
   const el = {
     hotGrid: $('#hot-grid'),
     hotMeta: $('#hot-meta'),
     hotSection: $('.hot-section'),
+    publicSection: $('#public-section'),
+    publicGrid: $('#public-grid'),
+    publicMeta: $('#public-meta'),
     tabs: $('#tabs'),
     categories: $('#categories'),
     empty: $('#empty-state'),
@@ -133,6 +144,16 @@ export function createUI(handlers) {
     const map = new Map()
     if (!snapshot) return map
     for (const site of flattenSites(snapshot.profile)) map.set(site.id, site)
+    // 公共站点也参与搜索，用 pub: 前缀区分，避免和用户自己的站点 id 撞车
+    for (const site of snapshot.publicSites || []) {
+      map.set(`pub:${site.url}`, {
+        id: `pub:${site.url}`,
+        name: site.name,
+        url: site.url,
+        desc: site.desc || site.category || '',
+        py: '',
+      })
+    }
     return map
   }
 
@@ -141,12 +162,16 @@ export function createUI(handlers) {
     if (url) window.open(url, '_blank', 'noopener')
   }
 
-  /** 站内命中里分数最高的那个 */
+  /** 站内命中里分数最高的那个（含公共站点） */
   function bestMatchId(keyword) {
     if (!siteIndex) siteIndex = buildSiteIndex()
     let bestId = ''
     let bestScore = 0
-    el.categories.querySelectorAll('.site-card').forEach((card) => {
+    const cards = [
+      ...el.categories.querySelectorAll('.site-card'),
+      ...(el.publicGrid ? el.publicGrid.querySelectorAll('.site-card') : []),
+    ]
+    cards.forEach((card) => {
       if (card.hidden) return
       const site = siteIndex.get(card.dataset.id)
       if (!site) return
@@ -173,7 +198,9 @@ export function createUI(handlers) {
     if (!forceSearch && !parsed.viaPrefix) {
       const bestId = bestMatchId(keyword)
       if (bestId) {
-        handlers.onOpenSite(bestId)
+        // 公共站点的 id 形如 pub:https://...，不在用户自己的 profile 里
+        if (bestId.startsWith('pub:')) window.open(bestId.slice(4), '_blank', 'noopener')
+        else handlers.onOpenSite(bestId)
         return
       }
     }
@@ -256,6 +283,25 @@ export function createUI(handlers) {
   }
   el.categories.addEventListener('error', onImgError, true)
   el.hotGrid.addEventListener('error', onImgError, true)
+  if (el.publicGrid) el.publicGrid.addEventListener('error', onImgError, true)
+
+  /* ---------- 事件：公共推荐 ---------- */
+  if (el.publicGrid) {
+    el.publicGrid.addEventListener('click', (event) => {
+      const card = event.target.closest('.site-card')
+      if (!card || !card.dataset.url) return
+      event.preventDefault()
+      window.open(card.dataset.url, '_blank', 'noopener')
+    })
+
+    el.publicGrid.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      const card = event.target.closest('.site-card')
+      if (!card || !card.dataset.url) return
+      event.preventDefault()
+      window.open(card.dataset.url, '_blank', 'noopener')
+    })
+  }
 
   /* ---------- 事件：常去区 ---------- */
   el.hotGrid.addEventListener('click', (event) => {
@@ -309,6 +355,7 @@ export function createUI(handlers) {
       if (act === 'edit' && actionBtn.dataset.site) handlers.onEditSite(id)
       if (act === 'delete' && actionBtn.dataset.site) handlers.onDeleteSite(id)
       if (act === 'star' && actionBtn.dataset.site) handlers.onToggleHot(id)
+      if (act === 'publish' && actionBtn.dataset.site) handlers.onTogglePublish(id)
       if (act === 'rename-cat') handlers.onEditCategory(id)
       if (act === 'delete-cat') handlers.onDeleteCategory(id)
       return
@@ -609,6 +656,46 @@ export function createUI(handlers) {
     })
   }
 
+  function renderPublic(state) {
+    if (!el.publicSection || !el.publicGrid) return
+    const sites = state.publicSites || []
+
+    el.publicSection.hidden = sites.length === 0
+    if (!sites.length) {
+      el.publicGrid.innerHTML = ''
+      el.publicMeta.textContent = ''
+      return
+    }
+
+    el.publicMeta.textContent = state.isAdmin
+      ? `${sites.length} 个 · 管理员可发布或取消`
+      : `${sites.length} 个 · 所有人可见`
+
+    el.publicGrid.innerHTML = sites.map((site) => {
+      const card = {
+        id: `pub:${site.url}`,
+        name: site.name,
+        url: site.url,
+        desc: site.desc || site.category || '',
+        icon: site.icon,
+        color: site.color,
+      }
+      return `
+        <div class="site-card public-card" data-id="${esc(card.id)}" data-url="${esc(site.url)}"
+             data-search="${esc([site.name, site.url, site.desc, site.category].join(' ').toLowerCase())}"
+             role="link" tabindex="0">
+          ${iconHtml(card)}
+          <span class="site-text">
+            <span class="site-name">${esc(site.name)}</span>
+            <span class="site-desc">${esc(site.desc || site.category || hostOf(site.url))}</span>
+          </span>
+          <span class="card-go" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
+          </span>
+        </div>`
+    }).join('')
+  }
+
   function renderTabs(state) {
     const total = state.profile.categories.reduce((sum, c) => sum + c.sites.length, 0)
     const tabs = [
@@ -634,8 +721,11 @@ export function createUI(handlers) {
            </span>`
         : ''
 
+      const publicKeys = new Set((state.publicSites || []).map((item) => urlKey(item.url)))
+
       const cards = cat.sites.map((site) => {
         const isHot = state.profile.hot.includes(site.id)
+        const isPublic = publicKeys.has(urlKey(site.url))
         return `
         <div class="site-card" data-id="${esc(site.id)}" data-cat="${esc(cat.id)}"
              role="link" tabindex="0" ${editing ? 'draggable="true"' : ''}>
@@ -649,6 +739,7 @@ export function createUI(handlers) {
           </span>
           <span class="card-actions">
             <button class="mini-btn ${isHot ? 'is-on' : ''}" data-act="star" data-site="${esc(site.id)}" title="${isHot ? '取消常去' : '加入常去'}">${ICON_STAR}</button>
+            ${state.isAdmin ? `<button class="mini-btn ${isPublic ? 'is-on' : ''}" data-act="publish" data-site="${esc(site.id)}" title="${isPublic ? '取消公开' : '设为公开'}">${ICON_GLOBE}</button>` : ''}
             <button class="mini-btn" data-act="edit" data-site="${esc(site.id)}" title="编辑">${ICON_EDIT}</button>
             <button class="mini-btn danger" data-act="delete" data-site="${esc(site.id)}" title="删除">${ICON_TRASH}</button>
           </span>
@@ -692,6 +783,7 @@ export function createUI(handlers) {
 
   function renderChrome(state) {
     document.body.classList.toggle('editing', state.editing)
+    document.body.classList.toggle('is-admin', Boolean(state.isAdmin))
     el.editBtn.classList.toggle('is-active', state.editing)
 
     const user = state.user
@@ -753,6 +845,18 @@ export function createUI(handlers) {
     el.hotSection.hidden = hasQuery && !el.hotGrid.querySelector('.hot-item:not([hidden])')
     if (recentSection) recentSection.hidden = hasQuery || recentSection.dataset.empty === '1'
 
+    // 公共推荐同样参与搜索过滤；它是独立区块，不跟随分类 tab 切换
+    if (el.publicGrid && el.publicSection) {
+      let publicShown = 0
+      el.publicGrid.querySelectorAll('.site-card').forEach((card) => {
+        const hit = isHit(card)
+        card.hidden = !hit
+        if (hit) publicShown += 1
+      })
+      el.publicSection.hidden = publicShown === 0
+      visible += publicShown
+    }
+
     el.empty.hidden = !hasQuery || visible > 0
   }
 
@@ -761,6 +865,7 @@ export function createUI(handlers) {
     siteIndex = null
     renderHot(state)
     renderRecent(state)
+    renderPublic(state)
     renderTabs(state)
     renderCategories(state)
     renderChrome(state)

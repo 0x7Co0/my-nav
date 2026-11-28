@@ -31,6 +31,11 @@ const state = {
   activeCategory: 'all',
   query: '',
   conflictNotice: false,
+  // 公共推荐：所有人可见（含未登录），只有管理员能增删
+  publicSites: [],
+  publicLoaded: false,
+  publicError: '',
+  isAdmin: false,
 }
 
 const listeners = new Set()
@@ -211,6 +216,9 @@ export async function boot() {
     state.syncState = 'local'
     emit()
   }
+
+  // 公共推荐：所有人都要能看到，所以放在最后单独拉一次
+  await refreshPublic(true)
   return state
 }
 
@@ -234,6 +242,7 @@ export async function login(email, password) {
   state.authError = ''
   emit()
   await syncDown(false)
+  await refreshPublic(true)
   return {}
 }
 
@@ -261,6 +270,7 @@ export async function register(email, password) {
   state.authError = ''
   emit()
   await syncDown(false)
+  await refreshPublic(true)
   return {}
 }
 
@@ -268,6 +278,7 @@ export async function logout() {
   const { error } = await cloud.signOut()
   if (error) { state.authError = error; emit(); return }
   state.user = null
+  state.isAdmin = false
   state.syncState = 'local'
   state.conflictNotice = false
   emit()
@@ -276,6 +287,56 @@ export async function logout() {
 export async function refreshSync() {
   if (!state.user) return
   await syncDown(true)
+}
+
+/* ---------------- 公共推荐 ---------------- */
+
+/** 网址归一化，仅用于比较「是否已公开」，不影响实际链接 */
+function urlKey(url) {
+  return String(url || '').trim().replace(/\/+$/, '').toLowerCase()
+}
+
+export function isPublished(url) {
+  const key = urlKey(url)
+  return state.publicSites.some((site) => urlKey(site.url) === key)
+}
+
+/**
+ * 拉取公开站点。
+ * withRole 为 true 时顺带确认一次管理员身份（登录/启动时用），
+ * 避免每次发布都多打一个请求。
+ */
+export async function refreshPublic(withRole = false) {
+  const { sites, error } = await cloud.loadPublicSites()
+  state.publicSites = sites
+  state.publicError = error || ''
+  state.publicLoaded = true
+  if (withRole) state.isAdmin = state.user ? await cloud.checkAdmin() : false
+  emit()
+  return { error: state.publicError }
+}
+
+/** 把某个站点设为公开 / 取消公开。权限由数据库校验，这里只做前置提示。 */
+export async function togglePublish(siteId) {
+  if (!state.isAdmin) return { error: '当前账号没有发布权限' }
+
+  let site = null
+  let categoryName = ''
+  for (const cat of state.profile.categories) {
+    const hit = cat.sites.find((item) => item.id === siteId)
+    if (hit) { site = hit; categoryName = cat.name; break }
+  }
+  if (!site) return { error: '找不到这个站点' }
+
+  const already = isPublished(site.url)
+  const result = already
+    ? await cloud.unpublishSite(site.url)
+    : await cloud.publishSite(site, categoryName)
+
+  if (result.error) return { error: result.error }
+
+  await refreshPublic(false)
+  return { published: !already }
 }
 
 /* ---------------- 视图状态 ---------------- */

@@ -1097,3 +1097,24 @@ body.editing .card-actions { opacity: 1; }
   .empty-state { padding: 36px 12px 52px; }
 }
 
+
+/* ---------- 公共推荐（所有人可见） ---------- */
+.public-section .section-head h2::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+
+/* 管理员的操作区多一个按钮，给卡片右侧留出宽度，避免压住文字 */
+body.is-admin .site-card { padding-right: 106px; }
+body.is-admin .public-grid .site-card { padding-right: 14px; }
+
+@media (max-width: 460px) {
+  body.is-admin .site-card { padding-right: 98px; }
+  body.is-admin .public-grid .site-card { padding-right: 14px; }
+}

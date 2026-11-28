@@ -99,6 +99,98 @@ grant execute on function public.save_nav_profile(jsonb, bigint) to authenticate
 
 
 -- ============================================================
+-- 5. 管理员名单：决定谁能发布「公共推荐」站点
+--    这张表不开放任何 RLS 策略，前端读不到名单内容，
+--    只能通过下面的 is_nav_admin() 得到一个是/否。
+-- ============================================================
+create table if not exists public.nav_admins (
+  email      text        primary key,
+  created_at timestamptz not null default now()
+);
+
+comment on table public.nav_admins is '导航站管理员邮箱名单，只有服务端（SQL Editor）能读写';
+
+alter table public.nav_admins enable row level security;
+
+-- 判断当前登录者是不是管理员。security definer 让它能读名单，
+-- 但只返回布尔值，不会泄露名单本身。
+create or replace function public.is_nav_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+      from public.nav_admins a
+     where lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+$$;
+
+revoke all on function public.is_nav_admin() from public, anon;
+grant execute on function public.is_nav_admin() to authenticated;
+
+
+-- ============================================================
+-- 6. 公开站点：管理员发布后，所有人（含未登录）都能看到
+--    一行 = 一个被公开的网址，url 是唯一键
+-- ============================================================
+create table if not exists public.nav_public_sites (
+  url         text        primary key,
+  name        text        not null,
+  description text        not null default '',
+  icon        text        not null default '',
+  color       text        not null default '',
+  category    text        not null default '',
+  sort        integer     not null default 0,
+  created_by  uuid        default auth.uid(),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+comment on table public.nav_public_sites is '公开推荐站点，anon 可读，仅管理员可写';
+
+alter table public.nav_public_sites enable row level security;
+
+grant select on public.nav_public_sites to anon, authenticated;
+grant insert, update, delete on public.nav_public_sites to authenticated;
+
+-- 读取：不限制，游客也能看
+drop policy if exists nav_public_sites_read on public.nav_public_sites;
+create policy nav_public_sites_read on public.nav_public_sites
+  for select to anon, authenticated
+  using (true);
+
+-- 写入：只有管理员
+drop policy if exists nav_public_sites_insert on public.nav_public_sites;
+create policy nav_public_sites_insert on public.nav_public_sites
+  for insert to authenticated
+  with check (public.is_nav_admin());
+
+drop policy if exists nav_public_sites_update on public.nav_public_sites;
+create policy nav_public_sites_update on public.nav_public_sites
+  for update to authenticated
+  using (public.is_nav_admin())
+  with check (public.is_nav_admin());
+
+drop policy if exists nav_public_sites_delete on public.nav_public_sites;
+create policy nav_public_sites_delete on public.nav_public_sites
+  for delete to authenticated
+  using (public.is_nav_admin());
+
+
+-- ============================================================
+-- 7. 把自己设为管理员（只执行一次，邮箱换成你登录用的那个）
+-- ============================================================
+-- insert into public.nav_admins (email) values ('you@example.com')
+--   on conflict (email) do nothing;
+
+-- 让 PostgREST 立刻识别新表和函数，避免前端先报「函数不存在」
+notify pgrst, 'reload schema';
+
+
+-- ============================================================
 -- 执行完可以用这句自检，返回两行说明表和函数都在
 -- ============================================================
 -- select tablename from pg_tables where schemaname = 'public' and tablename = 'nav_profiles';

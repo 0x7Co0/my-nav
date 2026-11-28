@@ -202,3 +202,92 @@ export async function saveRemote(payload, baseVersion) {
     return { error: friendly(err && err.message, '保存失败') }
   }
 }
+
+/* ---------------- 公共推荐（管理员发布，所有人可见） ---------------- */
+
+/**
+ * 当前账号是否管理员。
+ * 这里只用来决定「按钮要不要显示」，真正的权限由数据库的 RLS 判断，
+ * 前端改代码也绕不过去。SQL 没跑过时返回 false，不影响其他功能。
+ */
+export async function checkAdmin() {
+  const c = getClient()
+  if (!c) return false
+  try {
+    const { data, error } = await c.rpc('is_nav_admin')
+    if (error) return false
+    return data === true
+  } catch {
+    return false
+  }
+}
+
+/** 读取公开站点列表。anon 也有读权限，所以未登录同样能拿到。 */
+export async function loadPublicSites() {
+  const c = getClient()
+  if (!c) return { sites: [] }
+  try {
+    const { data, error } = await c
+      .from('nav_public_sites')
+      .select('url, name, description, icon, color, category')
+      .order('sort', { ascending: true })
+      .order('created_at', { ascending: true })
+
+    if (error) return { sites: [], error: friendly(error.message, '读取公共站点失败') }
+
+    return {
+      sites: (data || []).map((row) => ({
+        url: row.url,
+        name: row.name,
+        desc: row.description || '',
+        icon: row.icon || '',
+        color: row.color || '',
+        category: row.category || '',
+      })),
+    }
+  } catch (err) {
+    return { sites: [], error: friendly(err && err.message, '读取公共站点失败') }
+  }
+}
+
+/** 发布（或更新）一个公开站点，按 url 覆盖已有记录。 */
+export async function publishSite(site, categoryName) {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    // 内嵌图标只保留小体积的：base64 图标会把公开列表撑大，
+    // 而公开站点的图标本来就可以走 favicon 自动获取
+    const icon = site.icon && site.icon.length <= 4096 ? site.icon : ''
+
+    const { error } = await c.from('nav_public_sites').upsert(
+      {
+        url: site.url,
+        name: site.name,
+        description: site.desc || '',
+        icon,
+        color: site.color || '',
+        category: categoryName || '',
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'url' },
+    )
+
+    if (error) return { error: friendly(error.message, '发布失败') }
+    return {}
+  } catch (err) {
+    return { error: friendly(err && err.message, '发布失败') }
+  }
+}
+
+/** 取消公开。 */
+export async function unpublishSite(url) {
+  const c = getClient()
+  if (!c) return { error: initError }
+  try {
+    const { error } = await c.from('nav_public_sites').delete().eq('url', url)
+    if (error) return { error: friendly(error.message, '取消公开失败') }
+    return {}
+  } catch (err) {
+    return { error: friendly(err && err.message, '取消公开失败') }
+  }
+}
