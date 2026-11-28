@@ -40,14 +40,44 @@ function hostOf(url) {
   try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' }
 }
 
+/**
+ * 把公开站点合并进分类：
+ *   - 按发布时记录的分类名归位，没有同名分类就新建一个只读分类
+ *   - 已在个人收藏里的网址跳过，避免同一个站点出现两次
+ *   - 合并结果只用于渲染，不写回 profile，不会污染同步数据
+ */
+export function buildDisplayCategories(profile, publicSites) {
+  const cats = profile.categories.map((cat) => ({ ...cat, sites: cat.sites.slice(), synthetic: false }))
+  const byName = new Map(cats.map((cat) => [cat.name.trim().toLowerCase(), cat]))
+
+  const seen = new Set()
+  for (const cat of profile.categories) {
+    for (const site of cat.sites) seen.add(urlKey(site.url))
+  }
+
+  for (const site of publicSites || []) {
+    const key = urlKey(site.url)
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    const name = (site.category || '公共推荐').trim() || '公共推荐'
+    let cat = byName.get(name.toLowerCase())
+    if (!cat) {
+      cat = { id: `pubcat:${name}`, name, sites: [], synthetic: true }
+      byName.set(name.toLowerCase(), cat)
+      cats.push(cat)
+    }
+    cat.sites.push({ ...site, id: `pub:${site.url}`, public: true })
+  }
+
+  return cats
+}
+
 export function createUI(handlers) {
   const el = {
     hotGrid: $('#hot-grid'),
     hotMeta: $('#hot-meta'),
     hotSection: $('.hot-section'),
-    publicSection: $('#public-section'),
-    publicGrid: $('#public-grid'),
-    publicMeta: $('#public-meta'),
     tabs: $('#tabs'),
     categories: $('#categories'),
     empty: $('#empty-state'),
@@ -75,6 +105,7 @@ export function createUI(handlers) {
   let snapshot = null
   let recentSection = null
   let siteIndex = null
+  let displayCategories = []
 
   /* ---------- 搜索引擎 ---------- */
 
@@ -162,16 +193,12 @@ export function createUI(handlers) {
     if (url) window.open(url, '_blank', 'noopener')
   }
 
-  /** 站内命中里分数最高的那个（含公共站点） */
+  /** 站内命中里分数最高的那个（公开站点已合并进分类，一并参与） */
   function bestMatchId(keyword) {
     if (!siteIndex) siteIndex = buildSiteIndex()
     let bestId = ''
     let bestScore = 0
-    const cards = [
-      ...el.categories.querySelectorAll('.site-card'),
-      ...(el.publicGrid ? el.publicGrid.querySelectorAll('.site-card') : []),
-    ]
-    cards.forEach((card) => {
+    el.categories.querySelectorAll('.site-card').forEach((card) => {
       if (card.hidden) return
       const site = siteIndex.get(card.dataset.id)
       if (!site) return
@@ -283,25 +310,6 @@ export function createUI(handlers) {
   }
   el.categories.addEventListener('error', onImgError, true)
   el.hotGrid.addEventListener('error', onImgError, true)
-  if (el.publicGrid) el.publicGrid.addEventListener('error', onImgError, true)
-
-  /* ---------- 事件：公共推荐 ---------- */
-  if (el.publicGrid) {
-    el.publicGrid.addEventListener('click', (event) => {
-      const card = event.target.closest('.site-card')
-      if (!card || !card.dataset.url) return
-      event.preventDefault()
-      window.open(card.dataset.url, '_blank', 'noopener')
-    })
-
-    el.publicGrid.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return
-      const card = event.target.closest('.site-card')
-      if (!card || !card.dataset.url) return
-      event.preventDefault()
-      window.open(card.dataset.url, '_blank', 'noopener')
-    })
-  }
 
   /* ---------- 事件：常去区 ---------- */
   el.hotGrid.addEventListener('click', (event) => {
@@ -356,6 +364,7 @@ export function createUI(handlers) {
       if (act === 'delete' && actionBtn.dataset.site) handlers.onDeleteSite(id)
       if (act === 'star' && actionBtn.dataset.site) handlers.onToggleHot(id)
       if (act === 'publish' && actionBtn.dataset.site) handlers.onTogglePublish(id)
+      if (act === 'unpublish' && actionBtn.dataset.url) handlers.onUnpublish(actionBtn.dataset.url)
       if (act === 'rename-cat') handlers.onEditCategory(id)
       if (act === 'delete-cat') handlers.onDeleteCategory(id)
       return
@@ -378,7 +387,9 @@ export function createUI(handlers) {
     const card = event.target.closest('.site-card')
     if (card) {
       event.preventDefault()
-      handlers.onOpenSite(card.dataset.id)
+      // 公开站点不在个人收藏里，直接按卡片上的网址打开
+      if (card.dataset.public === '1') window.open(card.dataset.url, '_blank', 'noopener')
+      else handlers.onOpenSite(card.dataset.id)
     }
   })
 
@@ -392,7 +403,7 @@ export function createUI(handlers) {
 
   el.categories.addEventListener('dragstart', (event) => {
     const card = event.target.closest('.site-card')
-    if (!card || !snapshot || !snapshot.editing) {
+    if (!card || !snapshot || !snapshot.editing || card.dataset.public === '1') {
       event.preventDefault()
       return
     }
@@ -435,7 +446,17 @@ export function createUI(handlers) {
 
     const block = grid.closest('.cat-block')
     const targetCategoryId = block ? block.dataset.cat : ''
-    const card = event.target.closest('.site-card')
+
+    // 公开站点自带的分类是只读的，不能往里拖；落点若是公开卡片也不作为参照
+    if (!targetCategoryId || targetCategoryId.startsWith('pubcat:')) {
+      dragSiteId = null
+      clearCardHints()
+      el.categories.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'))
+      return
+    }
+
+    const rawCard = event.target.closest('.site-card')
+    const card = rawCard && rawCard.dataset.public === '1' ? null : rawCard
 
     // 落点在卡片左半边 → 插到它前面；右半边 → 插到它后面
     let beforeId = null
@@ -656,54 +677,14 @@ export function createUI(handlers) {
     })
   }
 
-  function renderPublic(state) {
-    if (!el.publicSection || !el.publicGrid) return
-    const sites = state.publicSites || []
-
-    el.publicSection.hidden = sites.length === 0
-    if (!sites.length) {
-      el.publicGrid.innerHTML = ''
-      el.publicMeta.textContent = ''
-      return
-    }
-
-    el.publicMeta.textContent = state.isAdmin
-      ? `${sites.length} 个 · 管理员可发布或取消`
-      : `${sites.length} 个 · 所有人可见`
-
-    el.publicGrid.innerHTML = sites.map((site) => {
-      const card = {
-        id: `pub:${site.url}`,
-        name: site.name,
-        url: site.url,
-        desc: site.desc || site.category || '',
-        icon: site.icon,
-        color: site.color,
-      }
-      return `
-        <div class="site-card public-card" data-id="${esc(card.id)}" data-url="${esc(site.url)}"
-             data-search="${esc([site.name, site.url, site.desc, site.category].join(' ').toLowerCase())}"
-             role="link" tabindex="0">
-          ${iconHtml(card)}
-          <span class="site-text">
-            <span class="site-name">${esc(site.name)}</span>
-            <span class="site-desc">${esc(site.desc || site.category || hostOf(site.url))}</span>
-          </span>
-          <span class="card-go" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
-          </span>
-        </div>`
-    }).join('')
-  }
-
   function renderTabs(state) {
-    const total = state.profile.categories.reduce((sum, c) => sum + c.sites.length, 0)
+    const total = displayCategories.reduce((sum, c) => sum + c.sites.length, 0)
     const tabs = [
       `<button class="tab ${state.activeCategory === 'all' ? 'is-active' : ''}" data-cat="all">
         全部<span class="tab-count">${total}</span></button>`,
-      ...state.profile.categories.map((cat) => `
+      ...displayCategories.map((cat) => `
         <button class="tab ${state.activeCategory === cat.id ? 'is-active' : ''}" data-cat="${esc(cat.id)}"
-                ${state.editing ? 'draggable="true"' : ''}>
+                ${state.editing && !cat.synthetic ? 'draggable="true"' : ''}>
           ${esc(cat.name)}<span class="tab-count">${cat.sites.length}</span></button>`),
     ]
     if (state.editing) tabs.push('<button class="tab tab-add" data-cat="__add">+ 分类</button>')
@@ -713,8 +694,9 @@ export function createUI(handlers) {
   function renderCategories(state) {
     const { editing, activeCategory } = state
 
-    const blocks = state.profile.categories.map((cat) => {
-      const actions = editing
+    const blocks = displayCategories.map((cat) => {
+      // 公开站点自带的分类是只读的，不能改名或删除
+      const actions = editing && !cat.synthetic
         ? `<span class="cat-actions">
              <button class="mini-btn" data-act="rename-cat" data-cat="${esc(cat.id)}" title="重命名分类">${ICON_EDIT}</button>
              <button class="mini-btn danger" data-act="delete-cat" data-cat="${esc(cat.id)}" title="删除分类">${ICON_TRASH}</button>
@@ -724,29 +706,42 @@ export function createUI(handlers) {
       const publicKeys = new Set((state.publicSites || []).map((item) => urlKey(item.url)))
 
       const cards = cat.sites.map((site) => {
-        const isHot = state.profile.hot.includes(site.id)
-        const isPublic = publicKeys.has(urlKey(site.url))
+        // 由公开数据合并进来的站点：只读，不参与拖拽，也不能编辑删除
+        const isPublicOnly = Boolean(site.public)
+        const isHot = !isPublicOnly && state.profile.hot.includes(site.id)
+        const isPublic = isPublicOnly || publicKeys.has(urlKey(site.url))
+        const desc = site.desc || (site.url ? hostOf(site.url) : '')
+
+        const actions = isPublicOnly
+          ? (state.isAdmin
+              ? `<span class="card-actions">
+                   <button class="mini-btn is-on" data-act="unpublish" data-url="${esc(site.url)}" title="取消公开">${ICON_GLOBE}</button>
+                 </span>`
+              : '')
+          : `<span class="card-actions">
+               <button class="mini-btn ${isHot ? 'is-on' : ''}" data-act="star" data-site="${esc(site.id)}" title="${isHot ? '取消常去' : '加入常去'}">${ICON_STAR}</button>
+               ${state.isAdmin ? `<button class="mini-btn ${isPublic ? 'is-on' : ''}" data-act="publish" data-site="${esc(site.id)}" title="${isPublic ? '取消公开' : '设为公开'}">${ICON_GLOBE}</button>` : ''}
+               <button class="mini-btn" data-act="edit" data-site="${esc(site.id)}" title="编辑">${ICON_EDIT}</button>
+               <button class="mini-btn danger" data-act="delete" data-site="${esc(site.id)}" title="删除">${ICON_TRASH}</button>
+             </span>`
+
         return `
-        <div class="site-card" data-id="${esc(site.id)}" data-cat="${esc(cat.id)}"
-             role="link" tabindex="0" ${editing ? 'draggable="true"' : ''}>
+        <div class="site-card ${isPublicOnly ? 'is-readonly' : ''}" data-id="${esc(site.id)}" data-cat="${esc(cat.id)}"
+             ${isPublicOnly ? `data-url="${esc(site.url)}" data-public="1"` : ''}
+             role="link" tabindex="0" ${editing && !isPublicOnly ? 'draggable="true"' : ''}>
           ${iconHtml(site)}
           <span class="site-text">
             <span class="site-name">${esc(site.name)}</span>
-            <span class="site-desc">${esc(site.desc || (site.url ? new URL(site.url).hostname : ''))}</span>
+            <span class="site-desc">${esc(desc)}</span>
           </span>
           <span class="card-go" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
           </span>
-          <span class="card-actions">
-            <button class="mini-btn ${isHot ? 'is-on' : ''}" data-act="star" data-site="${esc(site.id)}" title="${isHot ? '取消常去' : '加入常去'}">${ICON_STAR}</button>
-            ${state.isAdmin ? `<button class="mini-btn ${isPublic ? 'is-on' : ''}" data-act="publish" data-site="${esc(site.id)}" title="${isPublic ? '取消公开' : '设为公开'}">${ICON_GLOBE}</button>` : ''}
-            <button class="mini-btn" data-act="edit" data-site="${esc(site.id)}" title="编辑">${ICON_EDIT}</button>
-            <button class="mini-btn danger" data-act="delete" data-site="${esc(site.id)}" title="删除">${ICON_TRASH}</button>
-          </span>
+          ${actions}
         </div>`
       }).join('')
 
-      const addCard = editing
+      const addCard = editing && !cat.synthetic
         ? `<button class="add-card" data-cat="${esc(cat.id)}">${ICON_PLUS} 添加站点</button>`
         : ''
 
@@ -775,7 +770,8 @@ export function createUI(handlers) {
       card.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          handlers.onOpenSite(card.dataset.id)
+          if (card.dataset.public === '1') window.open(card.dataset.url, '_blank', 'noopener')
+          else handlers.onOpenSite(card.dataset.id)
         }
       })
     })
@@ -845,27 +841,21 @@ export function createUI(handlers) {
     el.hotSection.hidden = hasQuery && !el.hotGrid.querySelector('.hot-item:not([hidden])')
     if (recentSection) recentSection.hidden = hasQuery || recentSection.dataset.empty === '1'
 
-    // 公共推荐同样参与搜索过滤；它是独立区块，不跟随分类 tab 切换
-    if (el.publicGrid && el.publicSection) {
-      let publicShown = 0
-      el.publicGrid.querySelectorAll('.site-card').forEach((card) => {
-        const hit = isHit(card)
-        card.hidden = !hit
-        if (hit) publicShown += 1
-      })
-      el.publicSection.hidden = publicShown === 0
-      visible += publicShown
-    }
-
     el.empty.hidden = !hasQuery || visible > 0
   }
 
   function render(state) {
     snapshot = state
     siteIndex = null
+    displayCategories = buildDisplayCategories(state.profile, state.publicSites)
+
+    // 公开数据变动可能让当前选中的分类消失（比如取消公开后只读分类没了）
+    if (state.activeCategory !== 'all' && !displayCategories.some((cat) => cat.id === state.activeCategory)) {
+      state.activeCategory = 'all'
+    }
+
     renderHot(state)
     renderRecent(state)
-    renderPublic(state)
     renderTabs(state)
     renderCategories(state)
     renderChrome(state)

@@ -123,6 +123,12 @@ async function togglePublish(id) {
   editor.toast(result.published ? '已设为公开，所有人可见' : '已取消公开')
 }
 
+async function unpublishByUrl(url) {
+  const result = await store.unpublishByUrl(url)
+  if (result.error) { editor.toast(result.error, true); return }
+  editor.toast('已取消公开')
+}
+
 function addCategory() {
   editor.promptDialog({
     title: '新建分类',
@@ -257,6 +263,7 @@ const handlers = {
   onDeleteSite: deleteSite,
   onToggleHot: toggleHot,
   onTogglePublish: togglePublish,
+  onUnpublish: unpublishByUrl,
   onAddSite: addSite,
   onAddCategory: addCategory,
   onEditCategory: editCategory,

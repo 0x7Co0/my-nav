@@ -1098,23 +1098,20 @@ body.editing .card-actions { opacity: 1; }
 }
 
 
-/* ---------- 公共推荐（所有人可见） ---------- */
-.public-section .section-head h2::before {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  vertical-align: 1px;
-}
-
+/* ---------- 公开站点（合并进分类，只读） ---------- */
 /* 管理员的操作区多一个按钮，给卡片右侧留出宽度，避免压住文字 */
 body.is-admin .site-card { padding-right: 106px; }
-body.is-admin .public-grid .site-card { padding-right: 14px; }
+
+/* 只读卡片没有编辑/删除按钮，管理员只多一个「取消公开」，不必留那么宽 */
+.site-card.is-readonly { padding-right: 14px; }
+body.is-admin .site-card.is-readonly { padding-right: 42px; }
+body.editing .site-card.is-readonly { padding-right: 14px; }
+body.is-admin.editing .site-card.is-readonly { padding-right: 42px; }
 
 @media (max-width: 460px) {
   body.is-admin .site-card { padding-right: 98px; }
-  body.is-admin .public-grid .site-card { padding-right: 14px; }
+  .site-card.is-readonly { padding-right: 14px; }
+  body.is-admin .site-card.is-readonly { padding-right: 42px; }
+  body.editing .site-card.is-readonly { padding-right: 14px; }
+  body.is-admin.editing .site-card.is-readonly { padding-right: 42px; }
 }

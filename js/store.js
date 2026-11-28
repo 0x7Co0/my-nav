@@ -339,6 +339,15 @@ export async function togglePublish(siteId) {
   return { published: !already }
 }
 
+/** 按网址取消公开：公开区里的卡片不属于个人收藏时用它 */
+export async function unpublishByUrl(url) {
+  if (!state.isAdmin) return { error: '当前账号没有发布权限' }
+  const result = await cloud.unpublishSite(url)
+  if (result.error) return { error: result.error }
+  await refreshPublic(false)
+  return { published: false }
+}
+
 /* ---------------- 视图状态 ---------------- */
 
 export function setQuery(q) { state.query = q; emit() }
