@@ -291,3 +291,30 @@ export async function unpublishSite(url) {
     return { error: friendly(err && err.message, '取消公开失败') }
   }
 }
+
+/**
+ * 订阅公开站点的变化。
+ * 需要数据库把 nav_public_sites 加入 supabase_realtime 发布（见建表 SQL）。
+ * 没开启时订阅不会报错、也不会触发，页面行为不受影响。
+ * 返回取消订阅的函数。
+ */
+export function subscribePublicSites(onChange) {
+  const c = getClient()
+  if (!c || typeof c.channel !== 'function') return () => {}
+  try {
+    const channel = c
+      .channel('nav-public-sites')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'nav_public_sites' },
+        () => { onChange() },
+      )
+      .subscribe()
+
+    return () => {
+      try { c.removeChannel(channel) } catch { /* 忽略 */ }
+    }
+  } catch {
+    return () => {}
+  }
+}

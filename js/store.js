@@ -219,6 +219,7 @@ export async function boot() {
 
   // 公共推荐：所有人都要能看到，所以放在最后单独拉一次
   await refreshPublic(true)
+  startPublicAutoRefresh()
   return state
 }
 
@@ -301,12 +302,17 @@ export function isPublished(url) {
   return state.publicSites.some((site) => urlKey(site.url) === key)
 }
 
+let publicAutoStarted = false
+let publicRefreshTimer = 0
+let lastPublicFetch = 0
+
 /**
  * 拉取公开站点。
  * withRole 为 true 时顺带确认一次管理员身份（登录/启动时用），
  * 避免每次发布都多打一个请求。
  */
 export async function refreshPublic(withRole = false) {
+  lastPublicFetch = Date.now()
   const { sites, error } = await cloud.loadPublicSites()
   state.publicSites = sites
   state.publicError = error || ''
@@ -314,6 +320,32 @@ export async function refreshPublic(withRole = false) {
   if (withRole) state.isAdmin = state.user ? await cloud.checkAdmin() : false
   emit()
   return { error: state.publicError }
+}
+
+/**
+ * 公开站点的自动刷新，两条通道：
+ *   1. Realtime 推送 —— 另一台设备或另一个标签页发布后，这里立刻更新
+ *   2. 切回标签页时补拉 —— Realtime 未开启时的兜底，30 秒内不重复请求
+ * 只监听公开数据，不会动你自己的收藏，避免误覆盖本地未同步的修改。
+ */
+export function startPublicAutoRefresh() {
+  if (publicAutoStarted || typeof document === 'undefined') return
+  publicAutoStarted = true
+
+  // 一次批量操作可能推来多个事件，合并成一次请求
+  cloud.subscribePublicSites(() => {
+    clearTimeout(publicRefreshTimer)
+    publicRefreshTimer = setTimeout(() => { void refreshPublic(false) }, 300)
+  })
+
+  const onVisible = () => {
+    if (document.visibilityState === 'hidden') return
+    if (Date.now() - lastPublicFetch < 30000) return
+    void refreshPublic(false)
+  }
+
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('focus', onVisible)
 }
 
 /** 把某个站点设为公开 / 取消公开。权限由数据库校验，这里只做前置提示。 */

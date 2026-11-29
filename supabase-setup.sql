@@ -181,7 +181,28 @@ create policy nav_public_sites_delete on public.nav_public_sites
 
 
 -- ============================================================
--- 7. 把自己设为管理员（只执行一次，邮箱换成你登录用的那个）
+-- 7. 实时推送：把公开表加入 Supabase 的实时发布
+--    这样已经打开的页面在公开数据变化时会自动刷新，不用手动重载。
+--    没成功也不影响使用，前端会在切回标签页时补拉一次。
+-- ============================================================
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1
+         from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = 'nav_public_sites'
+     )
+  then
+    alter publication supabase_realtime add table public.nav_public_sites;
+  end if;
+end $$;
+
+
+-- ============================================================
+-- 8. 把自己设为管理员（只执行一次，邮箱换成你登录用的那个）
 -- ============================================================
 -- insert into public.nav_admins (email) values ('you@example.com')
 --   on conflict (email) do nothing;
