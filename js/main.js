@@ -314,6 +314,23 @@ tools.className = 'footer-tools'
 footer.insertBefore(tools, syncStateEl)
 
 /**
+ * 页脚是固定定位的，主区底部必须留出它的高度，否则最后一行会被盖住。
+ * 这个高度不是常量：编辑模式会多插四个按钮，窄屏还会换行，所以实测后写进
+ * CSS 变量 --footer-h，由样式里的 calc() 引用。
+ */
+function syncFooterHeight() {
+  const h = Math.round(footer.getBoundingClientRect().height)
+  if (h > 0) document.documentElement.style.setProperty('--footer-h', `${h}px`)
+}
+
+syncFooterHeight()
+window.addEventListener('load', syncFooterHeight)
+window.addEventListener('resize', syncFooterHeight)
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(syncFooterHeight).observe(footer)
+}
+
+/**
  * 重试所有加载失败的站点图标。
  * 加时间戳参数是为了绕开浏览器缓存——否则会把上一次的 404 结果直接复用。
  */
